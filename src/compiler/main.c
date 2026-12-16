@@ -38,6 +38,7 @@ static void print_usage(const char *prog) {
     fprintf(stderr, "Options:\n");
     fprintf(stderr, "  -o <file>    Output file (default: stdout)\n");
     fprintf(stderr, "  -L <dir>     Add library search path\n");
+    fprintf(stderr, "  --host       Generate pscm_compiled_main for a native host instead of main\n");
     fprintf(stderr, "  --repl       Start an evaluator REPL after compiled initialization\n");
     fprintf(stderr, "  --list-imports List imported names after expansion\n");
     fprintf(stderr, "  -t           Tokenize only (debug)\n");
@@ -78,7 +79,7 @@ static int tokenize(const char *source) {
 }
 
 static int compile(const char *input_file, const char *output_file, char **paths, size_t path_count,
-                   ast_node_t **exprs, size_t count, int list_imports, int interactive) {
+                   ast_node_t **exprs, size_t count, int list_imports, int interactive, int hosted) {
     macro_env_t *env = macro_env_create(input_file);
     compiler_modules_t *modules = compiler_modules_create(env, input_file, paths, path_count);
     char *error = NULL;
@@ -101,6 +102,7 @@ static int compile(const char *input_file, const char *output_file, char **paths
         codegen_t cg = {0};
         expanded = lower_control(env, expanded, &expanded_count);
         codegen_init(&cg, out, input_file);
+        cg.hosted = hosted;
         cg.repl_scope = interactive ? env : NULL;
         cg.modules = compiler_module_images(modules);
         codegen_emit_program(&cg, expanded, expanded_count);
@@ -130,6 +132,7 @@ int main(int argc, char **argv) {
     const char *output_file = NULL;
     int tokenize_only = 0;
     int interactive = 0;
+    int hosted = 0;
     int list_imports = 0;
     int parse_only = 0;
     char **lib_paths = NULL;
@@ -154,6 +157,8 @@ int main(int argc, char **argv) {
             }
             lib_paths = compiler_reserve(lib_paths, &path_capacity, num_lib_paths, 1, sizeof(*lib_paths));
             lib_paths[num_lib_paths++] = argv[++i];
+        } else if (strcmp(argv[i], "--host") == 0) {
+            hosted = 1;
         } else if (strcmp(argv[i], "--repl") == 0) {
             interactive = 1;
         } else if (strcmp(argv[i], "--list-imports") == 0) {
@@ -201,7 +206,7 @@ int main(int argc, char **argv) {
         status = 0;
     } else {
         status = compile(input_file, output_file, lib_paths, num_lib_paths, exprs, count,
-                         list_imports, interactive);
+                         list_imports, interactive, hosted);
     }
 done:
     for (size_t i = 0; i < count; i++) ast_free(exprs[i]);

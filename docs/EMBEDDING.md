@@ -684,3 +684,23 @@ In a persistent session, `define-values` publishes its bindings together after t
 Install a copied `scm_host_services_t` with `pscm_vm_set_host_services` between evaluations. The host retains its context pointer for the lifetime of those callbacks. Supply `open`, `exists`, and `remove` together for a custom filesystem. A successful open transfers ownership of the stream to the VM. Explicit close, idle collection and VM teardown release owned streams. The three streams passed to the VM constructor remain borrowed. Scheme can dynamically bind its current ports with `parameterize`, including across continuation exits and re-entry.
 
 A host may supply TAI seconds and a jiffy clock independently. A custom jiffy clock needs a positive exact frequency. By default the evaluator reports monotonic milliseconds and approximates TAI as the system's Unix time plus 37 seconds. A null services pointer restores the platform defaults. Scheme handlers and the C error boundary can distinguish file and read conditions via `file-error?` and `read-error?`. [Public API](../src/embed/eval.h) and [host service fixture](../tests/embed/test_services.c).
+
+## Register native procedures in a compiled application
+
+Compile the Scheme entry file with `pscm --host -o program.c program.scm`. Link
+the generated C and the host's own `main` against `plague_scheme_embed`. A
+CMake consumer can set `PSCM_BUILD_COMPILER` to `ON` before adding the Plague
+Scheme source directory to build the matching `pscm` executable.
+
+Include `embed/compiled.h` and call `pscm_compiled_main(argv, init, context)`.
+The runner creates a VM and calls `init(vm, context, error)` before running
+compiled library initializers and top-level expressions. Register procedures
+with `pscm_register` and return its failure status and diagnostic if an install
+fails. The runner destroys the VM on return. The host owns the context and
+releases any native resources after the call. Adding `--repl` opens the
+interactive loop after the compiled program finishes initialization.
+
+A Scheme library can look up each installed procedure once and export it for
+compiled callers. For example, with `(scheme eval)` and `(scheme repl)`
+imported, `(define tick! (eval 'tick! (interaction-environment)))` binds the
+host's procedure. Subsequent `(tick! 2)` calls invoke that procedure directly.

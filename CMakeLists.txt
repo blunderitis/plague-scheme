@@ -30,16 +30,27 @@ if(NOT WIN32)
     target_link_libraries(plague_scheme_embed PUBLIC m)
 endif()
 
-if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
+option(PSCM_BUILD_COMPILER "Also build the Scheme-to-C compiler when included as a subproject" OFF)
+if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR OR PSCM_BUILD_COMPILER)
     add_executable(pscm src/compiler/imports.c src/compiler/control.c src/compiler/main.c src/compiler/codegen.c
         src/compiler/macros.c src/compiler/library.c)
     target_link_libraries(pscm PRIVATE plague_scheme_embed)
+endif()
+
+if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
     foreach(driver IN ITEMS pscm-eval pscm-repl)
         add_executable(${driver} src/repl/repl.c)
         target_link_libraries(${driver} PRIVATE plague_scheme_embed)
     endforeach()
     include(CTest)
     if(BUILD_TESTING)
+        add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/compiled-host.c"
+            COMMAND pscm --host -o "${CMAKE_CURRENT_BINARY_DIR}/compiled-host.c"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/embed/compiled-host.scm"
+            DEPENDS pscm tests/embed/compiled-host.scm VERBATIM)
+        add_executable(test_compiled_host tests/embed/test_compiled_host.c "${CMAKE_CURRENT_BINARY_DIR}/compiled-host.c")
+        target_link_libraries(test_compiled_host PRIVATE plague_scheme_embed)
+        add_test(NAME compiler_host COMMAND test_compiled_host)
         add_executable(test_eval tests/embed/test_eval.c)
         target_link_libraries(test_eval PRIVATE plague_scheme_embed)
         add_test(NAME evaluator_host COMMAND test_eval)

@@ -1620,9 +1620,11 @@ void codegen_emit_program(codegen_t *cg, ast_node_t **exprs, size_t count) {
     fprintf(cg->out, "    _apply = scm_make_compiled_proc(scm_compiled_apply, 0);\n");
     fprintf(cg->out, "    _call_with_values = scm_make_compiled_proc(scm_compiled_call_with_values, 0);\n");
     fprintf(cg->out, "    _run_main();\n}\n");
-    if (cg->evaluator_imports || cg->repl_scope) {
+    if (cg->evaluator_imports || cg->repl_scope || cg->hosted) {
         fprintf(final_out, "#include \"embed/compiled.h\"\n");
-        fprintf(cg->out, "int main(int argc, char **argv) {\n    (void)argc;\n");
+        if (cg->hosted)
+            fputs("int pscm_compiled_main(char **argv, pscm_compiled_init init, void *context) {\n", cg->out);
+        else fprintf(cg->out, "int main(int argc, char **argv) {\n    (void)argc;\n");
         fprintf(cg->out, "    static const pscm_compiled_import imports[] = {\n");
         for (size_t i = 0; i < sizeof(evaluator_imports) / sizeof(*evaluator_imports); i++) {
             if (!(cg->evaluator_imports & (UINT64_C(1) << i))) continue;
@@ -1641,10 +1643,14 @@ void codegen_emit_program(codegen_t *cg, ast_node_t **exprs, size_t count) {
             fputs("    static const pscm_compiled_slot bindings[] = {\n", cg->out);
             macro_defined_names(cg->repl_scope, emit_repl_slot, cg);
             fputs("        {NULL, NULL}\n    };\n", cg->out);
-            fputs("    return pscm_run_compiled_repl(argv, imports, roots, modules, bindings, _run_program);\n}\n", cg->out);
-        } else {
-            fputs("    return pscm_run_compiled(argv, imports, roots, modules, _run_program);\n}\n", cg->out);
         }
+        if (cg->hosted)
+            fprintf(cg->out, "    return pscm_run_compiled_host(argv, imports, roots, modules, %s, _run_program, init, context);\n}\n",
+                    cg->repl_scope ? "bindings" : "NULL");
+        else if (cg->repl_scope)
+            fputs("    return pscm_run_compiled_repl(argv, imports, roots, modules, bindings, _run_program);\n}\n", cg->out);
+        else
+            fputs("    return pscm_run_compiled(argv, imports, roots, modules, _run_program);\n}\n", cg->out);
     } else {
         fprintf(cg->out, "int main(void) {\n    scm_init();\n    _run_program();\n    scm_shutdown();\n    return 0;\n}\n");
     }

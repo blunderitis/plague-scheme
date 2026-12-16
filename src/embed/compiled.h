@@ -1,6 +1,9 @@
 #ifndef PSCM_COMPILED_H
 #define PSCM_COMPILED_H
-#include "runtime/types.h"
+#include "eval.h"
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 // Entry point for generated programs that import evaluator-backed procedures.
 typedef struct {
@@ -35,4 +38,16 @@ int pscm_run_compiled(char **argv, const pscm_compiled_import *imports, scm_val 
 int pscm_run_compiled_repl(char **argv, const pscm_compiled_import *imports, scm_val *const *roots,
                            const pscm_compiled_library *libraries, const pscm_compiled_slot *bindings,
                            void (*program)(void));
+
+// With pscm --host the generated program supplies this entry point.
+// init runs on the new VM before Scheme library or program initialization.
+typedef int (*pscm_compiled_init)(pscm_vm *vm, void *context, pscm_error *error);
+int pscm_compiled_main(char **argv, pscm_compiled_init init, void *context);
+
+int pscm_run_compiled_host(char **argv, const pscm_compiled_import *imports, scm_val *const *roots,
+                           const pscm_compiled_library *libraries, const pscm_compiled_slot *bindings,
+                           void (*program)(void), pscm_compiled_init init, void *context);
+#ifdef __cplusplus
+}
+#endif
 #endif

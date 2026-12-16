@@ -50,6 +50,7 @@ typedef struct {
     struct macro_env *repl_scope;
     int cont_counter;        // Counter for continuation closures
     int indent;
+    int hosted;
     int had_error;
     char error_message[512];
     const char *filename;    // Source filename for error messages
