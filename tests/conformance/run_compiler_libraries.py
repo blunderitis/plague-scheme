@@ -21,14 +21,15 @@ def main():
 (define-library (pkg count)
   (include-library-declarations "exports.scm")
   (import (only (scheme base) define define-syntax syntax-rules + set! begin))
-  (include-ci "INIT.scm")
+  (include-ci "INIT.scm" "LATER.scm")
   (begin
     (define-syntax helper (syntax-rules () ((_ delta) (begin (set! n (+ n delta)) n))))
     (define-syntax bump! (syntax-rules () ((_ delta) (helper delta))))
-    (define (next) (set! n (+ n 1)) n))
+    (define (next) (set! n (increment n)) n))
 )""", encoding="utf-8")
         (package / "exports.scm").write_text("(export n bump! (rename next advance))", encoding="utf-8")
-        (package / "INIT.scm").write_text("(DEFINE N 40)", encoding="utf-8")
+        (package / "INIT.scm").write_text("(DEFINE N 40) (DEFINE (increment x) (plus-one x))", encoding="utf-8")
+        (package / "LATER.scm").write_text("(DEFINE (plus-one x) (+ x 1))", encoding="utf-8")
         (package / "dynamic.sld").write_text(
             '(define-library (pkg dynamic) (import (scheme base)) (export y) (include "y.scm"))',
             encoding="utf-8")
@@ -39,8 +40,12 @@ def main():
   (cond-expand ((library (pkg count))
     (import (prefix (pkg count) c:) (only (scheme base) if))
     (export (rename c:bump! inc!) (rename if choose)))))
-(define-library (generated) (import (scheme base)) (export a b)
+(define-library (generated) (import (scheme base)) (export a b define-scale)
   (begin
+    (define factor 5)
+    (define-syntax define-scale
+      (syntax-rules () ((_ name)
+        (define-syntax name (syntax-rules () ((_ x) (* factor x)))))))
     (define-syntax generate
       (syntax-rules () ((_ name initial)
         (begin (define private initial) (define-syntax name (syntax-rules () ((_) private)))))))
@@ -48,9 +53,11 @@ def main():
 (define-library (later) (import (scheme base)) (export y) (begin (define y 77)))
 (import (scheme base) (scheme eval) (surface) (generated) (rename (only (pkg count) advance) (advance tick))
         (except (pkg count) bump! advance))
+(define-scale scale)
 (define gen (environment '(generated)))
 (define dyn (environment '(surface) '(pkg count) '(scheme base)))
 (if (and (equal? (list (a) (b) (eval '(a) gen) (eval '(b) gen)) '(7 13 7 13))
+         (let ((factor 99) (* #f)) (= (scale 3) 15))
          (= (tick) 41) (= n 41)
          (let ((n 9) (+ #f) (helper #f))
            (choose (= (inc! 3) 44) (= n 9) (error "unused")))

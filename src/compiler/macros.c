@@ -388,7 +388,14 @@ static const char *introduce(void *data, ast_node_t *symbol) {
         snprintf(call->key, size, "\xff" "builtin:%s", visible->imported);
         return call->key;
     }
-    if (visible && visible->variable) return identifier_key(visible->variable);
+    if (visible && visible->variable) {
+        const char *key = identifier_key(visible->variable);
+        // A generated transformer can expand again in the importing scope.
+        // Preserve the definition-site location under its private key there.
+        if (!find_macro(call->env, key))
+            macro_alias(call->env, key, call->def->definition_env, name);
+        return key;
+    }
     if (visible && visible->rules && visible->identity) {
         const char *key = identifier_key(visible->identity);
         if (!find_macro(call->env, key))
@@ -509,18 +516,22 @@ static ast_node_t *expand_definitions(macro_env_t *env, ast_node_t *forms, unsig
     return macro_pair(env, forms, group, nil);
 }
 
-static int declare_definition(macro_env_t *env, ast_node_t *form, char **error) {
+enum { DECLARE_VALUES = 1, DECLARE_SYNTAX = 2, DECLARE_ALL = 3 };
+
+static int declare_definition(macro_env_t *env, ast_node_t *form, unsigned kinds, char **error) {
     ast_node_t *head = syntax_head(env, form), *args = ast_cdr(form);
     if (!head) return 0;
     if (named(head, "begin")) {
         for (; ast_is_pair(args); args = ast_cdr(args))
-            if (!declare_definition(env, ast_car(args), error)) return 0;
+            if (!declare_definition(env, ast_car(args), kinds, error)) return 0;
     } else if (named(head, "define-syntax")) {
-        if (register_macro(env, args, error) < 0) return 0;
+        if ((kinds & DECLARE_SYNTAX) && register_macro(env, args, error) < 0) return 0;
     } else if (named(head, "define")) {
+        if (!(kinds & DECLARE_VALUES)) return 1;
         ast_node_t *target = ast_car(args);
         bind_variable(env, ast_is_pair(target) ? ast_car(target) : target);
     } else if (named(head, "define-record-type")) {
+        if (!(kinds & DECLARE_VALUES)) return 1;
         bind_variable(env, ast_car(args));
         args = ast_cdr(args);
         bind_variable(env, ast_car(ast_car(args)));
@@ -530,6 +541,7 @@ static int declare_definition(macro_env_t *env, ast_node_t *form, char **error) 
             for (ast_node_t *ids = ast_cdr(ast_car(args)); ast_is_pair(ids); ids = ast_cdr(ids))
                 bind_variable(env, ast_car(ids));
     } else if (named(head, "define-values")) {
+        if (!(kinds & DECLARE_VALUES)) return 1;
         ast_node_t *params = ast_car(args);
         for (; ast_is_pair(params); params = ast_cdr(params)) bind_variable(env, ast_car(params));
         bind_variable(env, params);
@@ -540,7 +552,7 @@ static int declare_definition(macro_env_t *env, ast_node_t *form, char **error) 
 static ast_node_t *expand_body(macro_env_t *env, ast_node_t *forms, unsigned depth, char **error) {
     macro_env_t local = {.parent = env, .root = env->root};
     for (ast_node_t *p = forms; ast_is_pair(p); p = ast_cdr(p))
-        if (!declare_definition(&local, ast_car(p), error)) break;
+        if (!declare_definition(&local, ast_car(p), DECLARE_ALL, error)) break;
     ast_node_t *body = *error ? NULL : expand_definitions(&local, forms, depth, error);
     clear_definitions(&local);
     return body;
@@ -735,15 +747,8 @@ static ast_node_t *expand_include(macro_env_t *env, ast_node_t *form, int fold,
             included_form_t *owner = compiler_zalloc(sizeof(*owner));
             *owner = (included_form_t){env->root->included, item};
             env->root->included = owner;
-            if (named(syntax_head(env, item), "define-syntax")) {
-                register_macro(env, ast_cdr(item), error);
-                continue;
-            }
-            declare_definition(env, item, error);
-            if (*error) break;
-            ast_node_t *value = expand(env, item, depth + 1, error);
-            if (*error) break;
-            *tail = macro_pair(env, item, value, nil);
+            declare_definition(env, item, DECLARE_VALUES, error);
+            *tail = macro_pair(env, item, item, nil);
             tail = &(*tail)->value.pair.cdr;
         }
         if (!*error && parser.had_error) report(path, parser.error_message, error);
@@ -751,6 +756,20 @@ static ast_node_t *expand_include(macro_env_t *env, ast_node_t *form, int fold,
     free(files->filename);
     free(files);
     if (!*error && !ast_is_nil(paths)) report(form, "expected proper include filenames", error);
+    // All included files share one scope. Reserve value locations before
+    // expanding procedure bodies, but install transformers in source order.
+    tail = &body;
+    while (!*error && ast_is_pair(*tail)) {
+        ast_node_t *item = ast_car(*tail);
+        declare_definition(env, item, DECLARE_SYNTAX, error);
+        if (*error) break;
+        if (named(syntax_head(env, item), "define-syntax")) {
+            *tail = ast_cdr(*tail);
+        } else {
+            (*tail)->value.pair.car = expand(env, item, depth + 1, error);
+            tail = &(*tail)->value.pair.cdr;
+        }
+    }
     return *error ? NULL : macro_pair(env, form, macro_keyword(env, form, "begin"), body);
 }
 
