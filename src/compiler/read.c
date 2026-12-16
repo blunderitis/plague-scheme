@@ -4,7 +4,11 @@
 #include <stdarg.h>
 #include <string.h>
 
-enum { SOURCE_LIMIT = 65536 };
+int pscm_source_too_long(const char *source) {
+    for (size_t i = 0; i <= SOURCE_LIMIT; ++i)
+        if (!source[i]) return 0;
+    return 1;
+}
 
 typedef struct datum_binding {
     struct datum_binding *next;

@@ -183,6 +183,8 @@ scm_val scm_vector_n(int argc, ...);
 scm_val scm_equal(scm_val a, scm_val b);
 
 // List search operations
+/* Start slow at the head and step at zero. Detect cycles without a pre-scan. */
+scm_val scm_list_step(scm_val current, scm_val *slow, size_t step, const char *operation);
 scm_val scm_memq(scm_val obj, scm_val lst);
 scm_val scm_memv(scm_val obj, scm_val lst);
 scm_val scm_member(scm_val obj, scm_val lst);

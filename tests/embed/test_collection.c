@@ -90,6 +90,32 @@ int main(void) {
     pscm_memory_stats live = pscm_vm_memory(vm);
     CHECK(live.source_forms == 0);
 
+    // The equality procedure can change the table while a lookup is pending.
+    // Exercise both removing the current key and growing the bucket array.
+    CHECK(pscm_eval(vm, "reentrant-table",
+        "(let ((edit #f) (t #f))"
+        " (set! t (make-hash-table (make-comparator #t"
+        "   (lambda (a b) (let ((action edit)) (set! edit #f)"
+        "     (cond ((eq? action 1) (hash-table-delete! t b) #f)"
+        "           ((eq? action 2) (hash-table-set! t 2 2 3 3 4 4 5 5 6 6 7 7 8 8 9 9) #t)"
+        "           (else (= a b))))) #f (lambda (k) 0))))"
+        " (lambda (action) (hash-table-set! t 1 42) (set! edit action)"
+        "                  (hash-table-ref/default t 1 #f)))", &value, &error) == PSCM_OK);
+    pscm_handle *lookup = pscm_retain(vm, value);
+    CHECK(lookup);
+    for (int i = 1; i <= 2; ++i) {
+        scm_val action = scm_from_fixnum(i);
+        CHECK(!pscm_call(vm, pscm_value(lookup), 1, &action, &value, &error));
+        CHECK(strstr(error.message, "changed during key comparison"));
+        CHECK(pscm_vm_collect(vm));
+        action = SCM_FALSE;
+        CHECK(pscm_call(vm, pscm_value(lookup), 1, &action, &value, &error));
+        CHECK(value == scm_from_fixnum(42));
+    }
+    pscm_release(lookup);
+    CHECK(pscm_vm_collect(vm));
+    CHECK(pscm_vm_memory(vm).heap_bytes == live.heap_bytes && !pscm_vm_memory(vm).source_forms);
+
     // More distinct symbols than the intern table can hold simultaneously.
     for (int i = 0; i < 2048; i++) {
         char source[128];

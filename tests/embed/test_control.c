@@ -119,6 +119,33 @@ int main(void) {
     CHECK(pscm_vm_collect(vm));
     CHECK(pscm_eval(vm, "case-resume", "(k 2)", &value, &error) == PSCM_OK && scm_to_fixnum(value) == 7);
     CHECK(pscm_eval(vm, "case-values", "(case (values 1 2) (else 'bad))", &value, &error) == PSCM_ERROR);
+    /* The continuation owns the pending + operands and its return address
+       even after the original procedure and source submission are dropped. */
+    CHECK(pscm_eval(vm, "callback", "(define (remember c) (set! k c) 4)"
+                    "(define (adjust x) (+ x 1))"
+                    "(lambda (x) (+ x (adjust (call/cc remember))))", &value, &error) == PSCM_OK);
+    pscm_handle *callback = pscm_retain(vm, value);
+    scm_val five = scm_from_fixnum(5);
+    CHECK(callback && pscm_call(vm, pscm_value(callback), 1, &five, &value, &error));
+    CHECK(scm_to_fixnum(value) == 10);
+    CHECK(!pscm_call(vm, pscm_value(callback), 0, NULL, &value, &error));
+    CHECK(pscm_eval(vm, "failing-binding", "(define (adjust x) (error \"callback failure\"))",
+                    NULL, &error) == PSCM_OK);
+    CHECK(!pscm_call(vm, pscm_value(callback), 1, &five, &value, &error) && strstr(error.message, "callback failure"));
+    CHECK(pscm_eval(vm, "replace", "(define (adjust x) (* x 2))", NULL, &error) == PSCM_OK);
+    CHECK(pscm_call(vm, pscm_value(callback), 1, &five, &value, &error) && scm_to_fixnum(value) == 13);
+    pscm_release(callback);
+    CHECK(pscm_vm_collect(vm));
+    CHECK(pscm_eval(vm, "resume-twice", "(+ (k 3) 100)", &value, &error) == PSCM_OK && scm_to_fixnum(value) == 11);
+    CHECK(pscm_eval(vm, "resume-again", "(k 6)", &value, &error) == PSCM_OK && scm_to_fixnum(value) == 17);
+    /* Change the meaning of an operator between two operands. Already
+       evaluated operands must never run a second time on fallback. */
+    CHECK(pscm_eval(vm, "macro-change",
+                    "(define visits 0) (define (late x) x)"
+                    "(define (change) (set! visits (+ visits 1))"
+                    " (eval '(define-syntax late (syntax-rules () ((_ x) 42))) (interaction-environment)) 1)"
+                    "(define (cross) (+ (change) (late 0)))"
+                    "(and (= (cross) 43) (= visits 1))", &value, &error) == PSCM_OK && value == SCM_TRUE);
     pscm_vm_destroy(vm);
     return 0;
 }

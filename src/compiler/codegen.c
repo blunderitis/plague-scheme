@@ -6,17 +6,11 @@
 #include <string.h>
 #include <stdlib.h>
 
-static void *xmalloc(size_t size) {
-    void *p = malloc(size);
-    if (!p) { fprintf(stderr, "Out of memory\n"); exit(1); }
-    return p;
-}
-
 // Sanitize a Scheme name to be a valid C identifier
 static char *sanitize_name(const char *name) {
     size_t len = strlen(name);
     static const char hex[] = "0123456789abcdef";
-    char *result = xmalloc(3 * len + 1), *out = result;
+    char *result = compiler_zalloc(3 * len + 1), *out = result;
     for (size_t i = 0; i < len; i++) {
         unsigned c = (unsigned char)name[i];
         if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) {
@@ -33,7 +27,7 @@ static char *sanitize_name(const char *name) {
 
 // Environment management
 env_t *env_create(env_t *parent) {
-    env_t *env = xmalloc(sizeof(env_t));
+    env_t *env = compiler_zalloc(sizeof(env_t));
     env->bindings = NULL;
     env->parent = parent;
     return env;
@@ -52,7 +46,7 @@ void env_free(env_t *env) {
 }
 
 void env_add(env_t *env, const char *name, const char *c_name, int is_param, int closure_idx) {
-    binding_t *b = xmalloc(sizeof(binding_t));
+    binding_t *b = compiler_zalloc(sizeof(binding_t));
     b->name = compiler_strdup(name);
     b->c_name = compiler_strdup(c_name);
     b->is_param = is_param;
@@ -132,14 +126,9 @@ static void emit_indent(codegen_t *cg) {
 }
 
 static char *new_temp(codegen_t *cg) {
-    char *name = xmalloc(32);
+    char *name = compiler_zalloc(32);
     snprintf(name, 32, "_t%d", cg->temp_counter++);
     return name;
-}
-
-static int is_symbol_named(ast_node_t *node, const char *name) {
-    if (!node || node->type != AST_SYMBOL) return 0;
-    return strcmp(identifier_key(node), name) == 0;
 }
 
 // Primitives table (forward declaration for free var collection)
@@ -195,10 +184,7 @@ static void add_free_var(char ***vars, size_t *count, size_t *cap, const char *n
     for (size_t i = 0; i < *count; i++) {
         if (strcmp((*vars)[i], name) == 0) return;
     }
-    if (*count >= *cap) {
-        *cap = (*cap == 0) ? 8 : (*cap * 2);
-        *vars = realloc(*vars, *cap * sizeof(char *));
-    }
+    *vars = compiler_reserve(*vars, cap, *count, 1, sizeof(**vars));
     (*vars)[(*count)++] = compiler_strdup(name);
 }
 
@@ -448,7 +434,7 @@ static void emit_datum(codegen_t *cg, ast_node_t *datum, const char *result, emi
             emitted_label_t *entry = *labels;
             while (entry && entry->node != target) entry = entry->next;
             if (!entry) {
-                entry = xmalloc(sizeof(*entry));
+                entry = compiler_zalloc(sizeof(*entry));
                 *entry = (emitted_label_t){*labels, target, new_temp(cg)};
                 *labels = entry;
                 emit_indent(cg); fprintf(out, "scm_val %s;\n", entry->temp);
@@ -656,8 +642,8 @@ static void emit_let(codegen_t *cg, ast_node_t *expr, const char *result, int in
 
     // Emit all binding values first (let semantics - parallel binding)
     size_t num_bindings = ast_list_length(bindings);
-    char **temps = xmalloc(num_bindings * sizeof(char *));
-    char **names = xmalloc(num_bindings * sizeof(char *));
+    char **temps = compiler_zalloc(num_bindings * sizeof(char *));
+    char **names = compiler_zalloc(num_bindings * sizeof(char *));
 
     ast_node_t *b = bindings;
     for (size_t i = 0; i < num_bindings; i++) {
@@ -721,6 +707,7 @@ static void emit_let_star(codegen_t *cg, ast_node_t *expr, const char *result, i
         emit_indent(cg); fprintf(out, "scm_val %s;\n", t);
         emit_expr(cg, val, t);
         bind_local(cg, identifier_key(var), t);
+        free(t);
 
         b = ast_cdr(b);
     }
@@ -750,7 +737,7 @@ static void emit_letrec(codegen_t *cg, ast_node_t *expr, const char *result, int
 
     // First, declare all variables (for mutual recursion)
     size_t num_bindings = ast_list_length(bindings);
-    char **temps = xmalloc(num_bindings * sizeof(char *));
+    char **temps = compiler_zalloc(num_bindings * sizeof(char *));
 
     ast_node_t *b = bindings;
     for (size_t i = 0; i < num_bindings; i++) {
@@ -1060,7 +1047,7 @@ static void emit_call(codegen_t *cg, ast_node_t *expr, const char *result, int i
                 return;
             }
 
-            char **arg_temps = xmalloc(argc * sizeof(char *));
+            char **arg_temps = compiler_zalloc(argc * sizeof(char *));
             ast_node_t *a = args;
             for (size_t i = 0; i < argc; i++) {
                 arg_temps[i] = new_temp(cg);
@@ -1110,7 +1097,7 @@ static void emit_call(codegen_t *cg, ast_node_t *expr, const char *result, int i
     emit_expr(cg, func, func_temp);
 
     size_t argc = ast_list_length(args);
-    char **arg_temps = xmalloc(argc * sizeof(char *));
+    char **arg_temps = compiler_zalloc(argc * sizeof(char *));
     ast_node_t *a = args;
     for (size_t i = 0; i < argc; i++) {
         arg_temps[i] = new_temp(cg);
@@ -1289,9 +1276,9 @@ static void scan_for_lambdas(codegen_t *cg, ast_node_t *expr) {
                 ast_node_t *head = ast_car(ast_cdr(expr));
                 ast_node_t *params = shorthand ? ast_cdr(head) : head;
                 ast_node_t *body = ast_cdr(ast_cdr(expr));
-                lambda_info_t *lam = xmalloc(sizeof(*lam));
+                lambda_info_t *lam = compiler_zalloc(sizeof(*lam));
                 lam->id = cg->lambda_counter++;
-                lam->c_func_name = xmalloc(32);
+                lam->c_func_name = compiler_zalloc(32);
                 snprintf(lam->c_func_name, 32, "_lambda_%d", lam->id);
                 lam->ast = expr;
                 lam->params = params;
@@ -1518,6 +1505,15 @@ static void emit_repl_slot(void *context, const char *name, ast_node_t *variable
     }
 }
 
+static int copy_output(FILE *from, FILE *to) {
+    if (ferror(from) || fflush(from) || fseek(from, 0, SEEK_SET)) return 0;
+    char buffer[8192];
+    size_t n;
+    while ((n = fread(buffer, 1, sizeof(buffer), from)) != 0)
+        if (fwrite(buffer, 1, n, to) != n) return 0;
+    return !ferror(from) && !ferror(to);
+}
+
 // Emit program
 void codegen_emit_program(codegen_t *cg, ast_node_t **exprs, size_t count) {
     // First pass: collect all top-level defines for forward references
@@ -1534,10 +1530,10 @@ void codegen_emit_program(codegen_t *cg, ast_node_t **exprs, size_t count) {
                     name = identifier_key(second);
                 }
                 char *sane_name = sanitize_name(name);
-                char *c_name = xmalloc(strlen(sane_name) + 8);
+                char *c_name = compiler_zalloc(strlen(sane_name) + 8);
                 snprintf(c_name, strlen(sane_name) + 8, "_g_%s", sane_name);
                 free(sane_name);
-                toplevel_def_t *def = xmalloc(sizeof(toplevel_def_t));
+                toplevel_def_t *def = compiler_zalloc(sizeof(toplevel_def_t));
                 def->name = compiler_strdup(name);
                 def->c_name = c_name;
                 def->next = cg->globals;
@@ -1551,22 +1547,15 @@ void codegen_emit_program(codegen_t *cg, ast_node_t **exprs, size_t count) {
         scan_for_lambdas(cg, exprs[i]);
     }
 
-    // Create temporary file to buffer all output
-    // This allows us to avoid outputting partial code on error
+    // Defer output until both the main body and the nested lambdas have compiled.
     FILE *final_out = cg->out;
+    FILE *body = tmpfile();
     cg->out = tmpfile();
-    if (!cg->out) {
-        fprintf(stderr, "Failed to create temp file\n");
-        exit(1);
+    if (!body || !cg->out) {
+        codegen_error(cg, "failed to create temporary output", NULL);
+        goto done;
     }
-
-    // Create another temp file for function bodies
-    cg->func_out = tmpfile();
-    if (!cg->func_out) {
-        fprintf(stderr, "Failed to create temp file\n");
-        fclose(cg->out);
-        exit(1);
-    }
+    cg->func_out = body;
 
     // Emit includes
     fprintf(cg->out, "#include \"runtime/types.h\"\n#include \"runtime/session.h\"\n#include \"runtime/promise.h\"\n#include \"runtime/record.h\"\n");
@@ -1598,19 +1587,10 @@ void codegen_emit_program(codegen_t *cg, ast_node_t **exprs, size_t count) {
         if (cg->had_error) break;
     }
 
-    // On error, clean up and return early (don't output partial code)
-    if (cg->had_error) {
-        fclose(cg->func_out);
-        fclose(cg->out);
-        cg->func_out = NULL;
-        cg->out = final_out;
-        return;
-    }
-
+    if (cg->had_error) goto done;
     fprintf(cg->func_out, "}\n\n");
 
-    // Save and clear func_out so lambda body code goes to cg->out
-    FILE *saved_func_out = cg->func_out;
+    // Lambda definitions go directly to the program buffer.
     cg->func_out = NULL;
 
     // Emit all lambda definitions (all lambdas were pre-collected)
@@ -1629,26 +1609,11 @@ void codegen_emit_program(codegen_t *cg, ast_node_t **exprs, size_t count) {
         if (cg->had_error) break;
     }
 
-    // Restore func_out for copying
-    cg->func_out = saved_func_out;
-
-    // On error, don't output the code
-    if (cg->had_error) {
-        fclose(cg->func_out);
-        fclose(cg->out);
-        cg->func_out = NULL;
-        cg->out = final_out;
-        return;
+    if (cg->had_error) goto done;
+    if (!copy_output(body, cg->out)) {
+        codegen_error(cg, "failed to copy generated function body", NULL);
+        goto done;
     }
-
-    // Copy func_out (main body) to cg->out
-    fseek(cg->func_out, 0, SEEK_SET);
-    int c;
-    while ((c = fgetc(cg->func_out)) != EOF) {
-        fputc(c, cg->out);
-    }
-    fclose(cg->func_out);
-    cg->func_out = NULL;
 
     fprintf(cg->out, "static void _run_program(void) {\n");
     fprintf(cg->out, "    _force = scm_make_compiled_proc(scm_compiled_force, 0);\n");
@@ -1684,12 +1649,11 @@ void codegen_emit_program(codegen_t *cg, ast_node_t **exprs, size_t count) {
         fprintf(cg->out, "int main(void) {\n    scm_init();\n    _run_program();\n    scm_shutdown();\n    return 0;\n}\n");
     }
 
-    // Copy buffered output to final destination
-    FILE *temp_out = cg->out;
+    if (!cg->had_error && !copy_output(cg->out, final_out))
+        codegen_error(cg, "failed to write generated program", NULL);
+done:
+    if (body) fclose(body);
+    if (cg->out) fclose(cg->out);
+    cg->func_out = NULL;
     cg->out = final_out;
-    fseek(temp_out, 0, SEEK_SET);
-    while ((c = fgetc(temp_out)) != EOF) {
-        fputc(c, cg->out);
-    }
-    fclose(temp_out);
 }

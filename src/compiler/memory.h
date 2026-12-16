@@ -4,6 +4,8 @@
 #include <stddef.h>
 
 void *compiler_zalloc(size_t size);
+/* Reserve space for extra elements after used elements. New storage is uninitialized. */
+void *compiler_reserve(void *array, size_t *capacity, size_t used, size_t extra, size_t width);
 char *compiler_copy_string(const char *source, size_t length);
 char *compiler_strdup(const char *source);
 

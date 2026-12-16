@@ -128,13 +128,7 @@ static void append_body(compiler_modules_t *m, macro_env_t *scope, ast_node_t **
     size_t n = 0;
     ast_node_t **body = macro_expand_toplevel(scope, forms, count, &n, &m->error);
     if (!body) return;
-    if (m->used + n > m->capacity) {
-        m->capacity = 2 * (m->used + n);
-        ast_node_t **buffer = compiler_zalloc(m->capacity * sizeof(*buffer));
-        if (m->used) memcpy(buffer, m->program, m->used * sizeof(*buffer));
-        free(m->program);
-        m->program = buffer;
-    }
+    m->program = compiler_reserve(m->program, &m->capacity, m->used, n, sizeof(*m->program));
     if (n) memcpy(m->program + m->used, body, n * sizeof(*body));
     m->used += n;
     free(body);

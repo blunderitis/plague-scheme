@@ -16,6 +16,26 @@ static scm_val echo_values(void *context, size_t count, const scm_val *args) {
     return scm_make_values_array(count, args);
 }
 
+static scm_val make_sequences(void *context, size_t argc, const scm_val *args) {
+    (void)context; (void)argc; (void)args;
+    scm_val x = scm_from_fixnum(42);
+    scm_val list = scm_list_n(17, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x);
+    scm_val text = scm_string_n(1, scm_make_char(0x3bb));
+    scm_val bytes = scm_bytevector_n(1, x);
+    return scm_vector_n(4, scm_length(list), scm_string_append_n(2, text, text),
+                        scm_bytevector_append_n(2, bytes, bytes), scm_list_n(0));
+}
+
+static scm_val oversized_closure(void *context, size_t argc, const scm_val *argv) {
+    (void)context; (void)argc; (void)argv;
+    return scm_make_closure(NULL, SIZE_MAX / sizeof(scm_val) + 1);
+}
+
+static scm_val return_foreign(void *context, size_t argc, const scm_val *argv) {
+    (void)argc; (void)argv;
+    return pscm_value(context);
+}
+
 static scm_val send_to_other(void *context, size_t argc, const scm_val *argv) {
     (void)argc; (void)argv;
     pscm_error error;
@@ -38,9 +58,36 @@ int main(void) {
     CHECK(vm && other);
     CHECK(pscm_register(vm, "other", 0, 0, send_to_other, other, &error));
     CHECK(pscm_register(vm, "echo-values", 0, SCM_VALUES_MAX, echo_values, NULL, &error));
+    CHECK(pscm_register(vm, "sequences", 0, 0, make_sequences, NULL, &error));
+    scm_val value, item;
+    CHECK(pscm_eval(vm, "sequences", "(equal? (sequences) '#(17 \"\\x3bb;\\x3bb;\" #u8(42 42) ()))",
+                    &value, &error) == PSCM_OK && value == SCM_TRUE);
     CHECK(pscm_eval(vm, "save", "(define saved (current-error-port))", NULL, &error) == PSCM_OK);
     CHECK(pscm_vm_collect(vm));
-    scm_val value, item;
+    CHECK(pscm_eval(vm, "callback", "(lambda (x) x)", &value, &error) == PSCM_OK);
+    pscm_handle *callback = pscm_retain(vm, value);
+    CHECK(callback && !pscm_retain(other, value));
+    CHECK(!pscm_call(other, value, 0, NULL, NULL, &error) && strstr(error.message, "different VM"));
+    CHECK(pscm_eval(other, "foreign", "(list 'other)", &item, &error) == PSCM_OK);
+    pscm_handle *foreign = pscm_retain(other, item);
+    CHECK(foreign && !pscm_call(vm, value, 1, &item, NULL, &error) && strstr(error.message, "different VM"));
+    CHECK(pscm_register(vm, "foreign", 0, 0, return_foreign, foreign, &error));
+    CHECK(pscm_eval(vm, "bad-return", "(define unsafe (foreign))", NULL, &error) == PSCM_ERROR);
+    CHECK(strstr(error.message, "different VM"));
+    CHECK(!pscm_lookup(vm, "unsafe", &item, &error));
+    CHECK(!pscm_with_vm(vm, oversized_closure, NULL, 0, NULL, NULL, &error));
+    CHECK(strstr(error.message, "closure too large"));
+    CHECK(!pscm_with_vm(vm, NULL, NULL, 0, NULL, NULL, &error));
+    CHECK(!pscm_call(vm, pscm_value(callback), 1, NULL, &value, &error) && value == SCM_VOID);
+    CHECK(!pscm_lookup(vm, NULL, &value, &error));
+    CHECK(!pscm_lookup(vm, "saved", NULL, &error));
+    CHECK(pscm_eval(vm, "null", NULL, NULL, &error) == PSCM_ERROR);
+    CHECK(pscm_vm_collect(vm) && pscm_vm_collect(other));
+    item = scm_from_fixnum(42);
+    CHECK(pscm_call(vm, pscm_value(callback), 1, &item, &value, &error) && value == item);
+    pscm_release(callback);
+    CHECK(pscm_register(vm, "foreign", 0, 0, echo_values, NULL, &error));
+    pscm_release(foreign);
     CHECK(pscm_eval(vm, "io",
         "(write (read-line)) (other) (write-char (peek-char) saved)"
         "(write-char (read-char)) (display (read-line (current-input-port)) saved)"

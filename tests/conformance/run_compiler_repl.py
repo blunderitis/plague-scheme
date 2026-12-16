@@ -48,6 +48,9 @@ hidden
         result = run_program(args, source, compiler_args=["--repl"], stdin=b"flag\n")
         if result.returncode or result.stdout.splitlines() != [b"42"] or result.stderr:
             raise RuntimeError(f"EOF transcript: {result}")
+        result = run_program(args, source, compiler_args=["--repl"], stdin=b"flag\x00ignored\n")
+        if result.returncode != 1 or result.stdout or b"NUL" not in result.stderr:
+            raise RuntimeError(f"binary transcript: {result}")
     print("PASS compiled bindings in evaluated REPL")
 
 

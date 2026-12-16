@@ -131,9 +131,7 @@ static vm_library_t *resolve_library(pscm_vm *vm, ast_node_t *node) {
     if (!vm->resolver || !vm->resolver(vm->resolver_context, vm->current_form->filename, name, &filename, &source))
         pscm_eval_error(node, "library is unavailable in the embedded evaluator");
     if (!filename || !source) pscm_eval_error(node, "resolver must supply a filename and source");
-    size_t size = 0;
-    while (size <= SOURCE_LIMIT && source[size]) size++;
-    if (size > SOURCE_LIMIT) pscm_eval_error(node, "resolved library source exceeds 64 KiB");
+    if (pscm_source_too_long(source)) pscm_eval_error(node, "resolved library source exceeds 64 KiB");
 
     // Give the parsed form an owner before any validation that can unwind to C.
     lib = scm_session_object(sizeof(*lib), trace_library, dispose_library);
@@ -223,9 +221,7 @@ static declaration_t **flatten(pscm_vm *vm, declaration_t **tail, ast_node_t *de
             if (!vm->include_resolver || !vm->include_resolver(vm->include_context, caller->filename,
                     path->value.string.data, &filename, &source) || !source || !filename)
                 pscm_eval_error(path, "cannot resolve library declarations");
-            size_t size = 0;
-            while (size <= SOURCE_LIMIT && source[size]) size++;
-            if (size > SOURCE_LIMIT) pscm_eval_error(path, "included declarations exceed 64 KiB");
+            if (pscm_source_too_long(source)) pscm_eval_error(path, "included declarations exceed 64 KiB");
             parser_t parser;
             parser_init(&parser, source, filename);
             declaration_t *included = NULL, **next = &included;

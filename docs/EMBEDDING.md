@@ -70,7 +70,9 @@ including an anonymous closure received by a callback. Check for a null
 handle on allocation failure, call the procedure with `pscm_call` and
 `pscm_value(handle)`, then release the handle with `pscm_release`.
 Use values and handles only with their originating VM. Destroying the VM
-invalidates both. Use `pscm_with_vm` when C needs to construct heap
+invalidates both. Passing a live heap value from another VM to `pscm_call`
+returns an error. Attempting to retain it returns a null handle.
+Use `pscm_with_vm` when C needs to construct heap
 arguments with runtime constructors. Run the VM on one host thread.
 
 ### Continuations and tail calls
@@ -78,6 +80,8 @@ arguments with runtime constructors. Run the VM on one host thread.
 The evaluator keeps pending Scheme calls in VM memory. Tail calls, including calls through `apply`, reuse the caller's continuation. A continuation captured with `call/cc` can be retained with `pscm_retain` and invoked repeatedly with `pscm_call` on the same VM. Its arguments become the values delivered to the saved computation. Resuming a continuation also runs any remaining forms from the original submission. Use `call-with-values` when the saved computation expects zero or several values.
 
 On a transfer, `dynamic-wind` runs the exit thunks from the inside out and the entry thunks from the outside in. Resumption restores the saved parameter values and exception handlers. Scheme entered through a nested C callback has its own continuation boundary. An attempt to transfer across that boundary returns a diagnostic. Nested library initialization and includes evaluated through a nested C invocation also have their own boundary. Leading includes in a procedure or binding body are spliced into that body. A continuation can resume a body initializer after the host collects the VM. [Host control tests](../tests/embed/test_control.c).
+
+An opt-in bytecode prototype executes small procedure bodies through the same host API. [Build option and benchmark results](BYTECODE-PROTOTYPE.md)
 
 ### Execution limits and collection
 
@@ -120,6 +124,8 @@ Build with `ninja pscm-eval pscm-repl`. Run a file with
 `build/bin/pscm-repl.exe`, or preload definitions with
 `build/bin/pscm-eval.exe --repl script.scm`. The REPL prints expression
 results and continues after errors. Batch mode prints only explicit output.
+Both REPLs reject input containing a NUL byte before evaluating that submission.
+The file runner and REPL accept up to 64 KiB per submission.
 For a long computation, set the step budget before the filename, for example
 `build/bin/pscm-eval.exe --steps 30000000 script.scm`.
 
@@ -583,7 +589,7 @@ Plague Scheme supports a subset of SRFI 125 through `(scheme hash-table)` and tw
 (hash-table-delete! settings "enabled")     ; => 1
 ```
 
-The constructor accepts one hashable comparator. Use `hash-table?` to recognize tables. `hash-table-set!` accepts alternating keys and values, and `hash-table-delete!` accepts multiple keys and returns the number removed. The compiler accepts plain built-in library imports. Comparator callbacks should be pure, and keys must keep the same equality and hash behavior while stored.
+The constructor accepts one hashable comparator. Use `hash-table?` to recognize tables. `hash-table-set!` accepts alternating keys and values, and `hash-table-delete!` accepts multiple keys and returns the number removed. The compiler accepts plain built-in library imports. Comparator callbacks should be pure, and keys must keep the same equality and hash behavior while stored. If a key comparison inserts or removes an entry in the same table, the pending operation raises an error. The callback's changes persist, and the table remains usable.
 
 ## Supported R7RS Features
 

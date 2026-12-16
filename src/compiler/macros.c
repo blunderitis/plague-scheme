@@ -1046,21 +1046,16 @@ static void expand_program_form(macro_env_t *env, program_t *program, ast_node_t
             return;
         }
         declare_global(env, form, 1);
-        if (program->size == program->capacity) {
-            program->capacity *= 2;
-            ast_node_t **items = compiler_zalloc(program->capacity * sizeof(*items));
-            memcpy(items, program->items, program->size * sizeof(*items));
-            free(program->items);
-            program->items = items;
-        }
+        program->items = compiler_reserve(program->items, &program->capacity, program->size, 1,
+                                          sizeof(*program->items));
         program->items[program->size++] = form;
     }
 }
 
 ast_node_t **macro_expand_toplevel(macro_env_t *env, ast_node_t **forms,
                                     size_t count, size_t *out_count, char **error) {
-    program_t program = {.capacity = count + 1};
-    program.items = compiler_zalloc(program.capacity * sizeof(*program.items));
+    program_t program = {0};
+    program.items = compiler_reserve(NULL, &program.capacity, 0, count ? count : 1, sizeof(*program.items));
     for (size_t i = 0; i < count && !*error; i++) declare_global(env, forms[i], 0);
     for (size_t i = 0; i < count && !*error; i++)
         expand_program_form(env, &program, forms[i], 0, error);

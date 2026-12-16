@@ -41,6 +41,21 @@ int main(void) {
         CHECK(pscm_eval(vm, "invalid", invalid[i], NULL, &error) == PSCM_ERROR);
         CHECK(pscm_vm_collect(vm));
     }
+    const char *cyclic[] = {
+        "(memq 'z '#0=(a . #0#))", "(memv 0 '(1 . #0=(2 3 . #0#)))",
+        "(member 0 '#0=(1 2 3 . #0#))", "(member 0 '#0=(1 2 . #0#) =)",
+        "(assq 'z '#0=((a) . #0#))", "(assv 0 '#0=((1) (2) . #0#))",
+        "(assoc 0 '#0=((1) . #0#))", "(assoc 0 '#0=((1) (2) . #0#) =)"
+    };
+    for (size_t i = 0; i < sizeof(cyclic) / sizeof(*cyclic); ++i) {
+        CHECK(pscm_eval(vm, "cycle", cyclic[i], NULL, &error) == PSCM_ERROR);
+        CHECK(strstr(error.message, "circular list"));
+        CHECK(pscm_vm_collect(vm));
+    }
+    CHECK(pscm_eval(vm, "early-match",
+                    "(and (= 3 (car (memv 3 '(1 . #0=(2 3 . #0#)))))"
+                    "     (= 42 (cdr (assoc 2 '#1=((1 . 0) (2 . 42) . #1#) =))))",
+                    &value, &error) == PSCM_OK && value == SCM_TRUE);
     CHECK(pscm_eval(vm, "unchanged", "(equal? (list s v b) '(\"abc\" #(1 2) #u8(0 255)))", &value, &error) ==
               PSCM_OK &&
           value == SCM_TRUE);

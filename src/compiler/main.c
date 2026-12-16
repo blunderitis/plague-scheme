@@ -2,34 +2,35 @@
 #include "lexer.h"
 #include "parser.h"
 #include "macros.h"
+#include "memory.h"
 #include "codegen.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+/* Compiler inputs can exceed the evaluator's per-submission limit. */
 static char *read_file(const char *path) {
     FILE *file = fopen(path, "rb");
     if (!file) {
-        fprintf(stderr, "Could not open file: %s\n", path);
+        perror(path);
         return NULL;
     }
-
-    fseek(file, 0, SEEK_END);
-    long size = ftell(file);
-    fseek(file, 0, SEEK_SET);
-
-    char *buffer = malloc(size + 1);
-    if (!buffer) {
-        fprintf(stderr, "Out of memory\n");
-        fclose(file);
+    char *source = NULL;
+    size_t used = 0, capacity = 0;
+    int invalid = 0;
+    do {
+        source = compiler_reserve(source, &capacity, used, 8192, 1);
+        size_t n = fread(source + used, 1, capacity - used - 1, file);
+        invalid = ferror(file) || memchr(source + used, 0, n);
+        used += n;
+    } while (!invalid && !feof(file));
+    if (fclose(file) || invalid) {
+        fprintf(stderr, "%s: unreadable or non-text Scheme source\n", path);
+        free(source);
         return NULL;
     }
-
-    size_t read = fread(buffer, 1, size, file);
-    buffer[read] = '\0';
-    fclose(file);
-
-    return buffer;
+    source[used] = 0;
+    return source;
 }
 
 static void print_usage(const char *prog) {
@@ -44,6 +45,86 @@ static void print_usage(const char *prog) {
     fprintf(stderr, "  -h           Show this help\n");
 }
 
+static int tokenize(const char *source) {
+    lexer_t lex;
+    lexer_init(&lex, source);
+
+    token_t tok;
+    do {
+        tok = lexer_next(&lex);
+        printf("%d:%d %s", tok.line, tok.column, token_type_name(tok.type));
+        if (tok.type == TOK_SYMBOL || tok.type == TOK_STRING || tok.type == TOK_NUMBER_TEXT) {
+            fputs(" \"", stdout);
+            fwrite(tok.start, 1, tok.length, stdout);
+            putchar('"');
+        } else if (tok.type == TOK_NUMBER) {
+            if (tok.is_float) {
+                printf(" %g", tok.value.flonum);
+            } else if (tok.is_rational) {
+                printf(" %lld/%lld", (long long)tok.value.rational.numerator,
+                       (long long)tok.value.rational.denominator);
+            } else {
+                printf(" %lld", (long long)tok.value.integer);
+            }
+        } else if (tok.type == TOK_BOOLEAN) {
+            printf(" %s", tok.value.boolean ? "#t" : "#f");
+        } else if (tok.type == TOK_ERROR) {
+            printf(" %s", tok.start);
+        }
+        printf("\n");
+    } while (tok.type != TOK_EOF && tok.type != TOK_ERROR);
+
+    return tok.type == TOK_ERROR;
+}
+
+static int compile(const char *input_file, const char *output_file, char **paths, size_t path_count,
+                   ast_node_t **exprs, size_t count, int list_imports, int interactive) {
+    macro_env_t *env = macro_env_create(input_file);
+    compiler_modules_t *modules = compiler_modules_create(env, input_file, paths, path_count);
+    char *error = NULL;
+    size_t expanded_count = 0;
+    ast_node_t **expanded = compiler_expand_program(modules, exprs, count, &expanded_count, &error);
+    int status = 1;
+    if (error) {
+        fprintf(stderr, "Error: %s\n", error);
+        goto done;
+    }
+    FILE *out = output_file ? fopen(output_file, "w") : stdout;
+    if (!out) {
+        perror(output_file);
+        goto done;
+    }
+    status = 0;
+    if (list_imports) {
+        macro_print_imports(env, out);
+    } else {
+        codegen_t cg = {0};
+        expanded = lower_control(env, expanded, &expanded_count);
+        codegen_init(&cg, out, input_file);
+        cg.repl_scope = interactive ? env : NULL;
+        cg.modules = compiler_module_images(modules);
+        codegen_emit_program(&cg, expanded, expanded_count);
+        codegen_destroy(&cg);
+        if (cg.had_error) {
+            fprintf(stderr, "Error: %s\n", cg.error_message);
+            status = 1;
+        }
+    }
+    if (output_file) {
+        int failed = ferror(out);
+        if (fclose(out) || failed) {
+            fprintf(stderr, "%s: write failed\n", output_file);
+            status = 1;
+        }
+    }
+done:
+    free(error);
+    free(expanded); /* The source and macro environment own the nodes. */
+    compiler_modules_destroy(modules);
+    macro_env_free(env);
+    return status;
+}
+
 int main(int argc, char **argv) {
     const char *input_file = NULL;
     const char *output_file = NULL;
@@ -52,24 +133,27 @@ int main(int argc, char **argv) {
     int list_imports = 0;
     int parse_only = 0;
     char **lib_paths = NULL;
-    size_t num_lib_paths = 0;
+    size_t num_lib_paths = 0, path_capacity = 0;
+    char *source = NULL;
+    ast_node_t **exprs = NULL;
+    size_t count = 0, capacity = 0;
+    int status = 1;
 
     // Parse arguments
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "-o") == 0) {
             if (i + 1 >= argc) {
                 fprintf(stderr, "Missing argument for -o\n");
-                return 1;
+                goto done;
             }
             output_file = argv[++i];
         } else if (strcmp(argv[i], "-L") == 0) {
             if (i + 1 >= argc) {
                 fprintf(stderr, "Missing argument for -L\n");
-                return 1;
+                goto done;
             }
-            num_lib_paths++;
-            lib_paths = realloc(lib_paths, num_lib_paths * sizeof(char *));
-            lib_paths[num_lib_paths - 1] = argv[++i];
+            lib_paths = compiler_reserve(lib_paths, &path_capacity, num_lib_paths, 1, sizeof(*lib_paths));
+            lib_paths[num_lib_paths++] = argv[++i];
         } else if (strcmp(argv[i], "--repl") == 0) {
             interactive = 1;
         } else if (strcmp(argv[i], "--list-imports") == 0) {
@@ -80,12 +164,11 @@ int main(int argc, char **argv) {
             parse_only = 1;
         } else if (strcmp(argv[i], "-h") == 0) {
             print_usage(argv[0]);
-            free(lib_paths);
-            return 0;
+            status = 0;
+            goto done;
         } else if (argv[i][0] == '-') {
             fprintf(stderr, "Unknown option: %s\n", argv[i]);
-            free(lib_paths);
-            return 1;
+            goto done;
         } else {
             input_file = argv[i];
         }
@@ -93,163 +176,41 @@ int main(int argc, char **argv) {
 
     if (!input_file) {
         print_usage(argv[0]);
-        free(lib_paths);
-        return 1;
+        goto done;
     }
 
-    // Read input file
-    char *source = read_file(input_file);
-    if (!source) {
-        free(lib_paths);
-        return 1;
-    }
-
-    // Tokenize only mode
+    source = read_file(input_file);
+    if (!source) goto done;
     if (tokenize_only) {
-        lexer_t lex;
-        lexer_init(&lex, source);
-
-        token_t tok;
-        do {
-            tok = lexer_next(&lex);
-            printf("%d:%d %s", tok.line, tok.column, token_type_name(tok.type));
-            if (tok.type == TOK_SYMBOL || tok.type == TOK_STRING || tok.type == TOK_NUMBER_TEXT) {
-                printf(" \"%.*s\"", (int)tok.length, tok.start);
-            } else if (tok.type == TOK_NUMBER) {
-                if (tok.is_float) {
-                    printf(" %g", tok.value.flonum);
-                } else if (tok.is_rational) {
-                    printf(" %lld/%lld",(long long)tok.value.rational.numerator,(long long)tok.value.rational.denominator);
-                } else {
-                    printf(" %lld", (long long)tok.value.integer);
-                }
-            } else if (tok.type == TOK_BOOLEAN) {
-                printf(" %s", tok.value.boolean ? "#t" : "#f");
-            } else if (tok.type == TOK_ERROR) {
-                printf(" %s", tok.start);
-            }
-            printf("\n");
-        } while (tok.type != TOK_EOF && tok.type != TOK_ERROR);
-
-        free(source);
-        free(lib_paths);
-        return 0;
+        status = tokenize(source);
+        goto done;
     }
 
-    // Parse
     parser_t parser;
     parser_init(&parser, source, input_file);
-
-    // Collect all expressions
-    size_t capacity = 16;
-    size_t count = 0;
-    ast_node_t **exprs = malloc(capacity * sizeof(ast_node_t *));
-
     while (!parser.had_error) {
         ast_node_t *expr = parser_parse(&parser);
         if (!expr) break;
-
-        if (count >= capacity) {
-            capacity *= 2;
-            exprs = realloc(exprs, capacity * sizeof(ast_node_t *));
-        }
+        exprs = compiler_reserve(exprs, &capacity, count, 1, sizeof(*exprs));
         exprs[count++] = expr;
     }
-
     if (parser.had_error) {
         fprintf(stderr, "%s\n", parser.error_message);
-        for (size_t i = 0; i < count; i++) ast_free(exprs[i]);
-        free(exprs);
-        free(source);
-        free(lib_paths);
-        return 1;
-    }
-
-    // Parse only mode
-    if (parse_only) {
-        for (size_t i = 0; i < count; i++) {
-            ast_print(exprs[i]);
-        }
-        for (size_t i = 0; i < count; i++) {
-            ast_free(exprs[i]);
-        }
-        free(exprs);
-        free(source);
-        free(lib_paths);
-        return 0;
-    }
-
-    // Macro expansion pass
-    macro_env_t *macro_env = macro_env_create(input_file);
-    char *macro_error = NULL;
-    size_t expanded_count = 0;
-    compiler_modules_t *modules = compiler_modules_create(macro_env, input_file, lib_paths, num_lib_paths);
-    ast_node_t **expanded = compiler_expand_program(modules, exprs, count,
-                                                   &expanded_count, &macro_error);
-    if (macro_error) {
-        fprintf(stderr, "Error: %s\n", macro_error);
-        free(macro_error);
-        compiler_modules_destroy(modules);
-        macro_env_free(macro_env);
-        for (size_t i = 0; i < count; i++) {
-            ast_free(exprs[i]);
-        }
-        free(exprs);
-        free(source);
-        free(lib_paths);
-        return 1;
-    }
-
-    size_t program_count = expanded_count;
-
-    // Code generation
-    FILE *out = stdout;
-    if (output_file) {
-        out = fopen(output_file, "w");
-        if (!out) {
-            fprintf(stderr, "Could not open output file: %s\n", output_file);
-            compiler_modules_destroy(modules);
-            macro_env_free(macro_env);
-            free(expanded);
-            for (size_t i = 0; i < count; i++) ast_free(exprs[i]);
-            free(exprs);
-            free(source);
-            free(lib_paths);
-            return 1;
-        }
-    }
-
-    codegen_t cg = {0};
-    if (list_imports) {
-        macro_print_imports(macro_env, out);
+    } else if (parse_only) {
+        for (size_t i = 0; i < count; i++) ast_print(exprs[i]);
+        status = 0;
     } else {
-        expanded = lower_control(macro_env, expanded, &program_count);
-        codegen_init(&cg, out, input_file);
-        cg.repl_scope = interactive ? macro_env : NULL;
-        cg.modules = compiler_module_images(modules);
-        codegen_emit_program(&cg, expanded, program_count);
-        codegen_destroy(&cg);
+        status = compile(input_file, output_file, lib_paths, num_lib_paths, exprs, count,
+                         list_imports, interactive);
     }
-
-    if (output_file) {
-        fclose(out);
-    }
-
-    // Cleanup
-    compiler_modules_destroy(modules);
-    macro_env_free(macro_env);
-    free(expanded);  // Array only, nodes are shared with exprs
-    for (size_t i = 0; i < count; i++) {
-        ast_free(exprs[i]);
-    }
+done:
+    for (size_t i = 0; i < count; i++) ast_free(exprs[i]);
     free(exprs);
     free(source);
     free(lib_paths);
-
-    if (cg.had_error) {
-        fprintf(stderr, "Error: %s\n", cg.error_message);
-        return 1;
+    if (fflush(stdout) || ferror(stdout)) {
+        fputs("stdout: write failed\n", stderr);
+        status = 1;
     }
-
-    return 0;
+    return status;
 }

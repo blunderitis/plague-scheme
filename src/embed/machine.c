@@ -42,6 +42,10 @@ typedef struct {
     environment_t *env;
     form_t *form;
     ast_node_t *parameters, *body;
+#ifdef PSCM_EXPERIMENTAL_BYTECODE
+    struct bytecode *code;
+    int tried_bytecode;
+#endif
     snapshot_t *snapshot;
     scm_val converter, initial;
 } callable_t;
@@ -60,6 +64,9 @@ typedef struct dynamic_extent {
 } extent_t;
 
 typedef enum {
+#ifdef PSCM_EXPERIMENTAL_BYTECODE
+    BYTECODE_RETURN,
+#endif
     TOPLEVEL,
     SEQUENCE,
     BODY_FORM,
@@ -135,7 +142,10 @@ typedef struct {
     extent_t *extent;
     snapshot_t *target;
     submission_t *submission;
-    size_t next_form;
+#ifdef PSCM_EXPERIMENTAL_BYTECODE
+    struct bytecode *code;
+#endif
+    size_t position; /* submission index, list step or next bytecode instruction */
     int flag;
     scm_val accumulated;
     size_t count;
@@ -203,6 +213,9 @@ static void trace_callable(scm_marker_t *marker, void *data) {
     callable_t *p = data;
     scm_mark_pointer(marker, p->env);
     scm_mark_pointer(marker, p->snapshot);
+#ifdef PSCM_EXPERIMENTAL_BYTECODE
+    scm_mark_pointer(marker, p->code);
+#endif
     scm_mark_value(marker, p->initial);
     scm_mark_value(marker, p->converter);
 }
@@ -258,6 +271,11 @@ static frame_t *push(machine_t *m, frame_kind_t kind) {
     *f = (frame_t){.kind = kind, .form = m->form, .env = m->env};
     if (f->form) f->form->owners++;
     return f;
+}
+
+static void save_value(frame_t *f, scm_val value) {
+    if (f->count >= sizeof(f->args) / sizeof(*f->args)) scm_runtime_error("too many operands");
+    f->args[f->count++] = value;
 }
 
 static void pop(machine_t *m) {
@@ -403,7 +421,7 @@ static void defer_body_step(body_plan_t *plan, environment_t *env, ast_node_t *n
     plan->last = step;
 }
 
-static binding_t *operator_binding(environment_t *env, ast_node_t *head) {
+static binding_t *resolve_identifier(environment_t *env, ast_node_t *head) {
     binding_t *op = ast_is_symbol(head) ? pscm_find_binding(env, identifier_key(head)) : NULL;
     return op && op->origin ? op->origin : op;
 }
@@ -424,7 +442,7 @@ static int prepare_body_include(body_plan_t *plan, environment_t *env, ast_node_
 // with its own syntax and lexical environment for evaluation in source order.
 static int prepare_body_form(body_plan_t *plan, environment_t *env, ast_node_t *node, unsigned depth) {
     machine_t *m = plan->machine;
-    binding_t *op = operator_binding(env, ast_car(node));
+    binding_t *op = resolve_identifier(env, ast_car(node));
     while (op && op->transformer) {
         tick(m->vm);
         pscm_form_length(ast_cdr(node), node);
@@ -435,7 +453,7 @@ static int prepare_body_form(body_plan_t *plan, environment_t *env, ast_node_t *
         pscm_release_form(m->vm, owner);
         scope(m, expanded_env, env);
         env = expanded_env;
-        op = operator_binding(env, ast_car(node));
+        op = resolve_identifier(env, ast_car(node));
     }
     const char *k = op ? op->syntax : NULL;
     ast_node_t *args = ast_cdr(node);
@@ -531,11 +549,16 @@ static int prepare_body_include(body_plan_t *plan, environment_t *env, ast_node_
     return definitions;
 }
 
-static void binding_body(machine_t *m, environment_t *outer, environment_t *local, ast_node_t *body) {
+static environment_t *body_scope(machine_t *m, environment_t *outer, environment_t *local) {
     // Internal definitions have the body's region. Initializers and macro
     // transformers may already close over locations in the enclosing scope.
     environment_t *definitions = pscm_make_environment(local);
     scope(m, definitions, outer);
+    return definitions;
+}
+
+static void binding_body(machine_t *m, environment_t *outer, environment_t *local, ast_node_t *body) {
+    environment_t *definitions = body_scope(m, outer, local);
     size_t expansions = m->count;
     body_plan_t plan = {.machine = m};
     prepare_body_list(&plan, definitions, body, 0);
@@ -641,9 +664,7 @@ static void logic(machine_t *m, ast_node_t *args, int conjunction) {
 static void start_guard(machine_t *m, ast_node_t *args);
 
 static int auxiliary(environment_t *env, ast_node_t *node, const char *name) {
-    if (!ast_is_symbol(node)) return 0;
-    binding_t *b = pscm_find_binding(env, identifier_key(node));
-    if (b && b->origin) b = b->origin;
+    binding_t *b = resolve_identifier(env, node);
     return b && b->syntax && !strcmp(b->syntax, name);
 }
 
@@ -665,8 +686,8 @@ static void clauses(machine_t *m, ast_node_t *rest, scm_val retry, scm_val objec
         frame_t *f = push(m, COND_TEST);
         f->body = body;
         f->rest = ast_cdr(rest);
-        f->args[f->count++] = retry;
-        f->args[f->count++] = object;
+        save_value(f, retry);
+        save_value(f, object);
         eval(m, m->env, test);
     }
 }
@@ -695,7 +716,7 @@ static void case_clauses(machine_t *m, ast_node_t *rest) {
         if (ast_is_pair(body) && auxiliary(m->env, ast_car(body), "=>")) {
             if (pscm_form_length(body, clause) != 2) pscm_eval_error(clause, "case => expects one recipient");
             frame_t *f = push(m, ARROW);
-            f->args[f->count++] = key;
+            save_value(f, key);
             eval(m, m->env, ast_car(ast_cdr(body)));
         } else {
             sequence(m, m->env, body);
@@ -704,6 +725,21 @@ static void case_clauses(machine_t *m, ast_node_t *rest) {
     }
     deliver(m, SCM_VOID);
 }
+
+static scm_val binding_value(ast_node_t *node, binding_t *b) {
+    if (!b)
+        scm_runtime_error("%s:%d:%d: unbound variable %s", node->filename ? node->filename : "<source>",
+                          node->line, node->column, symbol_name(node));
+    if (b->syntax || b->transformer)
+        pscm_eval_error(node, "expected a value, found syntax");
+    if (b->uninitialized)
+        pscm_eval_error(node, "reference to uninitialized recursive binding");
+    return b->compiled_slot ? scm_initialized(*b->compiled_slot) : b->value;
+}
+
+#ifdef PSCM_EXPERIMENTAL_BYTECODE
+#include "bytecode.inc"
+#endif
 
 static void parameters(machine_t *m, ast_node_t *args);
 static void evaluate(machine_t *m) {
@@ -717,17 +753,7 @@ static void evaluate(machine_t *m) {
             node = target;
     }
     if (ast_is_symbol(node)) {
-        binding_t *b = pscm_find_binding(m->env, identifier_key(node));
-        if (!b)
-            scm_runtime_error("%s:%d:%d: unbound variable %s", node->filename ? node->filename : "<source>",
-                              node->line, node->column, symbol_name(node));
-        if (b->origin)
-            b = b->origin;
-        if (b->syntax || b->transformer)
-            pscm_eval_error(node, "expected a value, found syntax");
-        if (b->uninitialized)
-            pscm_eval_error(node, "reference to uninitialized recursive binding");
-        deliver(m, b->compiled_slot ? scm_initialized(*b->compiled_slot) : b->value);
+        deliver(m, binding_value(node, resolve_identifier(m->env, node)));
         return;
     }
     if (!ast_is_pair(node)) {
@@ -736,7 +762,7 @@ static void evaluate(machine_t *m) {
     }
     ast_node_t *head = ast_car(node), *args = ast_cdr(node);
     size_t n = pscm_form_length(args, node);
-    binding_t *op = operator_binding(m->env, head);
+    binding_t *op = resolve_identifier(m->env, head);
     if (op && op->syntax && !strcmp(op->syntax, "let") && n && ast_is_symbol(ast_car(args)))
         op = pscm_find_binding(m->vm->builtins, "%named-let");
     if (op && op->transformer) {
@@ -919,6 +945,9 @@ static void trace_frames(scm_marker_t *marker, frame_t *frames, size_t count) {
         scm_mark_pointer(marker, f->local);
         scm_mark_pointer(marker, f->extent);
         scm_mark_pointer(marker, f->target);
+#ifdef PSCM_EXPERIMENTAL_BYTECODE
+        scm_mark_pointer(marker, f->code);
+#endif
         scm_mark_pointer(marker, f->pending);
         scm_mark_pointer(marker, f->submission);
         scm_mark_value(marker, f->accumulated);
@@ -968,8 +997,6 @@ static void discard_frames(machine_t *m) {
     }
     m->env = NULL;
 }
-
-static void save_value(frame_t *f, scm_val value) { f->args[f->count++] = value; }
 
 static void transfer(machine_t *m, snapshot_t *target, scm_val value) {
     // At each step run one wind thunk in the surrounding dynamic environment.
@@ -1188,6 +1215,7 @@ static void invoke(machine_t *m) {
         if (n != 3 || !scm_is_closure(v[2])) scm_runtime_error("member or assoc: expected a comparator");
         frame_t *f = push(m, SEARCHED);
         f->flag = p->op == ASSOC;
+        f->accumulated = v[1]; /* Traced slow cursor, also saved in continuations. */
         for (size_t i = 0; i < 3; i++)
             save_value(f, v[i]);
         search_next(m, f);
@@ -1261,6 +1289,9 @@ static void invoke(machine_t *m) {
         environment_t *env = pscm_make_environment(p->env);
         bind_args(env, p->parameters, n, v);
         use_form(m, p->form);
+#ifdef PSCM_EXPERIMENTAL_BYTECODE
+        if (start_bytecode(m, p, env)) return;
+#endif
         binding_body(m, p->env, env, p->body);
         return;
     }
@@ -1419,6 +1450,12 @@ static void resume(machine_t *m) {
     use_form(m, f->form);
     m->env = f->env;
     switch (f->kind) {
+#ifdef PSCM_EXPERIMENTAL_BYTECODE
+    case BYTECODE_RETURN:
+        save_value(f, m->value);
+        run_bytecode(m, f);
+        return;
+#endif
     case COMPILED_RETURN:
         m->value = scm_bounce(f->args[0], m->value);
         pop(m);
@@ -1434,7 +1471,8 @@ static void resume(machine_t *m) {
             pop(m);
             deliver(m, value);
         } else {
-            f->args[1] = scm_cdr(f->args[1]);
+            f->args[1] = scm_list_step(f->args[1], &f->accumulated, f->position++,
+                                       f->flag ? "assoc" : "member");
             search_next(m, f);
         }
         return;
@@ -1447,8 +1485,8 @@ static void resume(machine_t *m) {
         return;
     }
     case TOPLEVEL: {
-        form_t *next = f->submission->items[f->next_form++];
-        if (f->next_form == f->submission->count) pop(m);
+        form_t *next = f->submission->items[f->position++];
+        if (f->position == f->submission->count) pop(m);
         top_level(m, next);
         return;
     }
@@ -1648,7 +1686,7 @@ static void submit(machine_t *m, form_t *first) {
     }
     frame_t *remaining = push(m, TOPLEVEL);
     remaining->submission = sources;
-    remaining->next_form = 1;
+    remaining->position = 1;
     top_level(m, first);
 }
 

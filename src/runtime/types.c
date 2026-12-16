@@ -14,17 +14,17 @@
 #define default_alloc(size) GC_MALLOC(size)
 #define default_free(ptr) GC_FREE(ptr)
 #else
-// Fallback allocator (no GC - memory is never freed)
-static void *default_alloc(size_t size) {
-    void *ptr = malloc(size);
-    if (!ptr) {
-        scm_runtime_error("Out of memory\n");
-    }
-    memset(ptr, 0, size);
-    return ptr;
-}
+#define default_alloc(size) calloc(1, size)
 #define default_free(ptr) free(ptr)
 #endif
+
+/* Every value has an aligned owner tag immediately before the payload.
+   Only managed allocations need the rest of the collector's bookkeeping. */
+typedef union {
+    scm_runtime_session_t *session;
+    long double number;
+    uint64_t word;
+} owner_tag_t;
 
 struct scm_allocation {
     scm_allocation_t *next;
@@ -34,7 +34,7 @@ struct scm_allocation {
     scm_trace_fn trace;
     scm_dispose_fn dispose;
     int marked;
-    union { long double number; void *pointer; uint64_t word; } alignment;
+    owner_tag_t owner;
 };
 
 static scm_runtime_session_t *active_session;
@@ -92,8 +92,20 @@ scm_val scm_initialized(scm_val value) {
     return value;
 }
 
+int scm_runtime_owns(const scm_runtime_session_t *session, scm_val value) {
+    if (!scm_is_ptr(value)) return 1;
+    const owner_tag_t *owner = (const owner_tag_t *)scm_to_ptr(value) - 1;
+    return owner->session == session;
+}
+
 void *scm_session_object(size_t size, scm_trace_fn trace, scm_dispose_fn dispose) {
-    if (!active_session) return default_alloc(size);
+    if (!active_session) {
+        if (size > SIZE_MAX - sizeof(owner_tag_t)) scm_runtime_error("allocation too large");
+        owner_tag_t *owner = default_alloc(sizeof(*owner) + size);
+        if (!owner) scm_runtime_error("Out of memory\n");
+        owner->session = NULL;
+        return owner + 1;
+    }
     const size_t limit = 64u * 1024u * 1024u;
     if (size > limit - sizeof(scm_allocation_t) ||
         active_session->bytes > limit - sizeof(scm_allocation_t) - size) {
@@ -102,6 +114,7 @@ void *scm_session_object(size_t size, scm_trace_fn trace, scm_dispose_fn dispose
     size_t total = sizeof(scm_allocation_t) + size;
     scm_allocation_t *allocation = calloc(1, total);
     if (!allocation) scm_runtime_error("Out of memory\n");
+    allocation->owner.session = active_session;
     allocation->size = total;
     allocation->trace = trace;
     allocation->dispose = dispose;
@@ -126,11 +139,10 @@ static void discard(scm_runtime_session_t *session, scm_allocation_t *allocation
 }
 
 void scm_session_free(void *ptr) {
-    if (!active_session) {
-        default_free(ptr);
-        return;
-    }
-    discard(active_session, (scm_allocation_t *)ptr - 1);
+    if (!ptr) return;
+    owner_tag_t *owner = (owner_tag_t *)ptr - 1;
+    if (owner->session) discard(owner->session, (scm_allocation_t *)ptr - 1);
+    else default_free(owner);
 }
 
 void scm_runtime_clear(scm_runtime_session_t *session) {
@@ -142,8 +154,7 @@ void scm_runtime_clear(scm_runtime_session_t *session) {
 #define scm_free scm_session_free
 
 // Symbol table for interning
-#define SYMBOL_TABLE_SIZE 1024
-static scm_val symbol_table[SYMBOL_TABLE_SIZE];
+static scm_val symbol_table[SCM_SYMBOL_TABLE_SIZE];
 
 void scm_mark_pointer(scm_marker_t *marker, void *ptr) {
     if (!ptr) return;
@@ -180,14 +191,14 @@ void scm_runtime_collect(scm_runtime_session_t *session, scm_trace_fn roots, voi
         if (object->trace) object->trace(&marker, object + 1);
     }
     // Reinsert surviving weak symbols to preserve their linear probe chains.
-    scm_val symbols[SYMBOL_TABLE_SIZE] = {0};
-    for (size_t i = 0; i < SYMBOL_TABLE_SIZE; i++) {
+    scm_val symbols[SCM_SYMBOL_TABLE_SIZE] = {0};
+    for (size_t i = 0; i < SCM_SYMBOL_TABLE_SIZE; i++) {
         scm_val value = session->symbols[i];
         if (!value) continue;
         scm_symbol_t *symbol = scm_to_ptr(value);
         if (!((scm_allocation_t *)symbol - 1)->marked) continue;
-        size_t slot = symbol->hash % SYMBOL_TABLE_SIZE;
-        while (symbols[slot]) slot = (slot + 1) % SYMBOL_TABLE_SIZE;
+        size_t slot = symbol->hash % SCM_SYMBOL_TABLE_SIZE;
+        while (symbols[slot]) slot = (slot + 1) % SCM_SYMBOL_TABLE_SIZE;
         symbols[slot] = value;
     }
     memcpy(session->symbols, symbols, sizeof(symbols));
@@ -227,6 +238,7 @@ typedef struct {
     scm_comparator_t *comparator;
     size_t count;
     size_t capacity;
+    uint64_t revision;
     hash_entry_t **buckets;
 } scm_hash_table_t;
 
@@ -371,9 +383,14 @@ static hash_entry_t **hash_table_find(scm_hash_table_t *table, scm_val key, size
     hash_entry_t **slot = &table->buckets[hash % table->capacity];
     while (*slot) {
         hash_entry_t *entry = *slot;
-        if (entry->hash == hash &&
-            scm_is_truthy(scm_call(table->comparator->equal, 2, key, entry->key))) {
-            break;
+        if (entry->hash == hash) {
+            /* Scheme equality can reenter this table. Both the bucket and
+               the entry may have disappeared by the time it returns. */
+            uint64_t revision = table->revision;
+            scm_val match = scm_call(table->comparator->equal, 2, key, entry->key);
+            if (revision != table->revision)
+                scm_runtime_error("hash table changed during key comparison");
+            if (scm_is_truthy(match)) break;
         }
         slot = &entry->next;
     }
@@ -399,6 +416,7 @@ static void hash_table_grow(scm_hash_table_t *table) {
     scm_free(table->buckets);
     table->buckets = buckets;
     table->capacity = capacity;
+    table->revision++;
 }
 
 scm_val scm_hash_table_ref_default(scm_val value, scm_val key, scm_val fallback) {
@@ -437,6 +455,7 @@ scm_val scm_hash_table_set(int argc, ...) {
             entry->next = table->buckets[index];
             table->buckets[index] = entry;
             table->count++;
+            table->revision++;
         }
         entry->key = key;
         entry->value = value;
@@ -461,6 +480,7 @@ scm_val scm_hash_table_delete(int argc, ...) {
             *slot = entry->next;
             scm_free(entry);
             table->count--;
+            table->revision++;
             removed++;
         }
     }
@@ -530,12 +550,17 @@ void scm_set_cdr(scm_val v, scm_val val) {
     pair->cdr = val;
 }
 
+/* Flexible array sizes must fit both size_t and the object header. */
+static uint32_t object_size(size_t base, size_t count, size_t width, const char *error) {
+    if (count > (UINT32_MAX - base) / width) scm_runtime_error("%s", error);
+    return (uint32_t)(base + count * width);
+}
+
 // String
 scm_val scm_string_buffer(size_t characters) {
-    if (characters > (UINT32_MAX - sizeof(scm_string_t) - 1) / 4) scm_runtime_error("string too large");
-    size_t bytes = sizeof(scm_string_t) + 4 * characters + 1;
+    uint32_t bytes = object_size(sizeof(scm_string_t) + 1, characters, 4, "string too large");
     scm_string_t *str = scm_alloc(bytes);
-    str->header = (scm_header_t){.type = SCM_TYPE_STRING, .size = (uint32_t)bytes};
+    str->header = (scm_header_t){.type = SCM_TYPE_STRING, .size = bytes};
     str->length = 0;
     str->data[0] = 0;
     return scm_from_ptr(str);
@@ -559,20 +584,21 @@ scm_val scm_make_string(const char *s, size_t len) {
 
 // Symbol interning
 scm_val scm_intern(const char *name, size_t len) {
+    uint32_t bytes = object_size(sizeof(scm_symbol_t) + 1, len, 1, "symbol too large");
     uint32_t hash = hash_string(name, len);
-    uint32_t idx = hash % SYMBOL_TABLE_SIZE;
+    uint32_t idx = hash % SCM_SYMBOL_TABLE_SIZE;
 
     // Linear probing
-    for (uint32_t i = 0; i < SYMBOL_TABLE_SIZE; i++) {
-        uint32_t probe = (idx + i) % SYMBOL_TABLE_SIZE;
+    for (uint32_t i = 0; i < SCM_SYMBOL_TABLE_SIZE; i++) {
+        uint32_t probe = (idx + i) % SCM_SYMBOL_TABLE_SIZE;
         scm_val *symbols = active_session ? active_session->symbols : symbol_table;
         scm_val entry = symbols[probe];
 
         if (entry == 0) {
             // Empty slot, create new symbol
-            scm_symbol_t *sym = scm_alloc(sizeof(scm_symbol_t) + len + 1);
+            scm_symbol_t *sym = scm_alloc(bytes);
             sym->header.type = SCM_TYPE_SYMBOL;
-            sym->header.size = sizeof(scm_symbol_t) + len + 1;
+            sym->header.size = bytes;
             sym->length = len;
             sym->hash = hash;
             memcpy(sym->name, name, len);
@@ -676,10 +702,9 @@ scm_val scm_make_char(uint32_t c) {
 
 // Vector
 scm_val scm_make_vector(size_t len, scm_val fill) {
-    if (len > (UINT32_MAX - sizeof(scm_vector_t)) / sizeof(scm_val)) scm_runtime_error("vector too large");
-    scm_vector_t *vec = scm_session_object(sizeof(scm_vector_t) + len * sizeof(scm_val), trace_object, NULL);
-    vec->header.type = SCM_TYPE_VECTOR;
-    vec->header.size = sizeof(scm_vector_t) + len * sizeof(scm_val);
+    uint32_t bytes = object_size(sizeof(scm_vector_t), len, sizeof(scm_val), "vector too large");
+    scm_vector_t *vec = scm_session_object(bytes, trace_object, NULL);
+    vec->header = (scm_header_t){.type = SCM_TYPE_VECTOR, .size = bytes};
     vec->length = len;
     for (size_t i = 0; i < len; i++) {
         vec->elements[i] = fill;
@@ -688,10 +713,9 @@ scm_val scm_make_vector(size_t len, scm_val fill) {
 }
 
 scm_val scm_make_bytevector(size_t len, uint8_t fill) {
-    if (len > UINT32_MAX - sizeof(scm_bytevector_t)) scm_runtime_error("bytevector too large");
-    scm_bytevector_t *bv = scm_alloc(sizeof(scm_bytevector_t) + len);
-    bv->header.type = SCM_TYPE_BYTEVEC;
-    bv->header.size = sizeof(scm_bytevector_t) + len;
+    uint32_t bytes = object_size(sizeof(scm_bytevector_t), len, 1, "bytevector too large");
+    scm_bytevector_t *bv = scm_alloc(bytes);
+    bv->header = (scm_header_t){.type = SCM_TYPE_BYTEVEC, .size = bytes};
     bv->length = len;
     memset(bv->data, fill, len);
     return scm_from_ptr(bv);
@@ -809,9 +833,9 @@ scm_val scm_make_complex(scm_val real, scm_val imag) {
 
 // Closure
 scm_val scm_make_closure(void *code, size_t num_free) {
-    scm_closure_t *clos = scm_session_object(sizeof(scm_closure_t) + num_free * sizeof(scm_val), trace_object, NULL);
-    clos->header.type = SCM_TYPE_CLOSURE;
-    clos->header.size = sizeof(scm_closure_t) + num_free * sizeof(scm_val);
+    uint32_t bytes = object_size(sizeof(scm_closure_t), num_free, sizeof(scm_val), "closure too large");
+    scm_closure_t *clos = scm_session_object(bytes, trace_object, NULL);
+    clos->header = (scm_header_t){.type = SCM_TYPE_CLOSURE, .size = bytes};
     clos->code = code;
     clos->num_free = (uint32_t)num_free;
     return scm_from_ptr(clos);
@@ -823,16 +847,12 @@ scm_val scm_make_compiled_proc(scm_compiled_proc_t code, size_t num_free) {
     return value;
 }
 
-#include <stdarg.h>
-
 // Allocate precisely the arguments retained across this tail call.
 static scm_thunk_t *allocate_thunk(scm_val closure, size_t argc) {
-    if (argc > (UINT32_MAX - sizeof(scm_thunk_t)) / sizeof(scm_val))
-        scm_runtime_error("too many tail call arguments");
-    size_t size = sizeof(scm_thunk_t) + argc * sizeof(scm_val);
+    uint32_t size = object_size(sizeof(scm_thunk_t), argc, sizeof(scm_val), "too many tail call arguments");
     scm_thunk_t *thunk = scm_session_object(size, trace_object, NULL);
     thunk->header.type = SCM_TYPE_THUNK;
-    thunk->header.size = (uint32_t)size;
+    thunk->header.size = size;
     thunk->closure = closure;
     thunk->argc = argc;
     return thunk;

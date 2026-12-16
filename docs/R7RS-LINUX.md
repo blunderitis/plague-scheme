@@ -48,6 +48,10 @@ On `aa99b7db52a9e9de7bb2ffdbadd83fdeabd68170` (source and tests SHA-256 `2d8fa65
 
 Release qualification tested source commit `7913f7009c78c217a88ecece15ee40dec6f2a8ef`, source and test SHA-256 `6929840d64e1ae652aa03acb2ebc5924c64593268f5c7f2e6e5e40f49980dc64`. Debug and Release each passed 32/32 gates, including the GCC corpus. Sanitized passed 24/24 gates, including the compiled REPL transcript. The full matrix records 1,350 passing evaluator rows and 1,349 passing compiler rows. Programs built with `pscm --repl` now cover the persistent REPL row through the generated executable. Per-VM service overrides remain specific to embedding hosts. [Linux CI results](https://github.com/mandala-dev/plague-scheme/actions/runs/48266711626) · [Release matrix](qualification/linux-matrix.tsv)
 
+## December 16 working-tree review
+
+The default evaluator passed 33 Debug gates, 33 Release gates and 25 sanitizer gates on Linux. Both full builds exercised the Clang and GCC compiler regression suites. With bytecode enabled, Release passed 33 gates and the sanitizer build passed 25. The reviewed working tree was based on `b4aff0d`, with source and test SHA-256 `762d06d1c4386198b2fc713e5d441229410540e14d138284619565176ba7239e`. The public C fixtures cover VM ownership, recovery from a comparator that changes its hash table, circular list searches, and collection after releasing 1,100 closures with unused quoted symbols. The source I/O fixture covers both command-line engines. [Source I/O fixture](../tests/conformance/run_source_io.py) · [Collection fixture](../tests/embed/test_collection.c) · [Active collection fixture](../tests/embed/test_active_collection.c)
+
 ## Reproduce the checks
 
 Run from the repository root with Clang and Clang++, their sanitizer runtimes, GCC, CMake 3.21 or later, Ninja, and Python 3 installed.

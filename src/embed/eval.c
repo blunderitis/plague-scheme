@@ -1,4 +1,5 @@
 #include "internal.h"
+#include "files.h"
 #include "compiler/features.h"
 #include "runtime/prims.h"
 #include <stdio.h>
@@ -196,9 +197,11 @@ static scm_val read_datum(void *data, size_t argc, const scm_val *argv) {
 }
 
 static int preflight(const char *source, pscm_error *error) {
-    size_t length = 0;
-    while (length <= SOURCE_LIMIT && source[length]) length++;
-    if (length > SOURCE_LIMIT) {
+    if (!source) {
+        snprintf(error->message, sizeof(error->message), "missing Scheme source");
+        return 0;
+    }
+    if (pscm_source_too_long(source)) {
         snprintf(error->message, sizeof(error->message), "Scheme source exceeds 64 KiB");
         return 0;
     }
@@ -245,6 +248,7 @@ struct pscm_handle {
 };
 
 pscm_handle *pscm_retain(pscm_vm *vm, scm_val value) {
+    if (!scm_runtime_owns(&vm->runtime, value)) return NULL;
     pscm_handle *handle = malloc(sizeof(*handle));
     if (!handle) return NULL;
     handle->value = value;
@@ -317,6 +321,11 @@ static void check_exit(const pscm_vm *vm) {
     if (exit_pending(vm)) scm_runtime_error("Scheme requested exit");
 }
 
+static scm_val check_value(pscm_vm *vm, scm_val value) {
+    if (!scm_runtime_owns(&vm->runtime, value)) scm_runtime_error("value belongs to a different VM");
+    return value;
+}
+
 int pscm_with_vm(pscm_vm *vm, pscm_native_fn function, void *context, size_t argc,
                  const scm_val *argv, scm_val *result, pscm_error *error) {
     scm_error_boundary_t boundary = {.message = error->message, .message_size = sizeof(error->message),
@@ -330,7 +339,6 @@ int pscm_with_vm(pscm_vm *vm, pscm_native_fn function, void *context, size_t arg
     if (setjmp(boundary.jump)) {
         if (result) *result = SCM_VOID;
         vm->import_depth = import_depth;
-        vm->current_form = caller_form;
         vm->runtime.control = caller.control;
         error->status = PSCM_ERROR;
         error->exit_value = SCM_VOID;
@@ -344,21 +352,23 @@ int pscm_with_vm(pscm_vm *vm, pscm_native_fn function, void *context, size_t arg
                 vm->exit_value = SCM_VOID;
             }
         }
-        vm->boundaries = caller.previous;
-        vm->entries--;
-        scm_runtime_leave();
-        return 0;
+    } else {
+        check_exit(vm);
+        if (!function) scm_runtime_error("missing host function");
+        if (argc && !argv) scm_runtime_error("missing argument array");
+        if (argc > SIZE_MAX / sizeof(*argv)) scm_runtime_error("invalid argument count");
+        for (size_t i = 0; i < argc; ++i) check_value(vm, argv[i]);
+        scm_val value = function(context, argc, argv);
+        check_exit(vm);
+        check_value(vm, value);
+        if (result) *result = value;
+        *error = (pscm_error){.status = PSCM_OK, .exit_value = SCM_VOID};
     }
-    check_exit(vm);
-    scm_val value = function(context, argc, argv);
-    check_exit(vm);
     vm->current_form = caller_form;
     vm->boundaries = caller.previous;
     vm->entries--;
     scm_runtime_leave();
-    if (result) *result = value;
-    *error = (pscm_error){.status = PSCM_OK, .exit_value = SCM_VOID};
-    return 1;
+    return error->status == PSCM_OK;
 }
 
 typedef struct {
@@ -375,7 +385,7 @@ static scm_val invoke_native(void *data, size_t argc, const scm_val *argv) {
         scm_runtime_error("%s: wrong number of arguments", native->name);
     scm_val value = native->function(native->context, argc, argv);
     check_exit(native->vm);
-    return value;
+    return check_value(native->vm, value);
 }
 
 static scm_val install_native(void *data, size_t argc, const scm_val *argv) {
@@ -631,6 +641,12 @@ typedef struct { pscm_vm *vm; environment_t *scope; form_t *forms; } evaluation_
    Native reentry keeps its C temporaries until control returns to this entry. */
 static int enter_evaluator(pscm_vm *vm, pscm_native_fn function, void *context, scm_val procedure,
                            size_t argc, const scm_val *argv, scm_val *result, pscm_error *error) {
+    if (!scm_runtime_owns(&vm->runtime, procedure)) {
+        if (result) *result = SCM_VOID;
+        *error = (pscm_error){.message = "procedure belongs to a different VM",
+                              .status = PSCM_ERROR, .exit_value = SCM_VOID};
+        return 0;
+    }
     if (vm->entries || !vm->gc_interval ||
         (procedure != SCM_VOID && !pscm_is_machine_procedure(procedure)))
         return pscm_with_vm(vm, function, context, argc, argv, result, error);
@@ -750,14 +766,12 @@ form_t *pscm_load_forms(pscm_vm *vm, scm_val path) {
         scm_val port = scm_open_input_file(path);
         buf = scm_session_alloc(SOURCE_LIMIT + 1);
         scm_port_t *in = scm_to_ptr(port);
-        size_t used = fread(buf, 1, SOURCE_LIMIT + 1, in->file);
-        int failed = ferror(in->file);
+        source_status read = pscm_read_source(in->file, buf);
         scm_close_port(port);
-        if (failed)
+        if (read == SOURCE_IO_ERROR)
             scm_io_error(SCM_FILE_ERROR, "cannot read load source", path);
-        if (used > SOURCE_LIMIT || memchr(buf, 0, used))
+        if (read != SOURCE_OK)
             scm_io_error(SCM_READ_ERROR, "invalid or oversized load source", path);
-        buf[used] = 0;
         source = buf;
     }
     pscm_error error = {0};
@@ -811,6 +825,11 @@ scm_val pscm_evaluate_include(pscm_vm *vm, environment_t *env, ast_node_t *form,
 }
 
 int pscm_lookup(pscm_vm *vm, const char *name, scm_val *value, pscm_error *error) {
+    if (!name || !value) {
+        *error = (pscm_error){.message = "lookup requires a name and a result",
+                              .status = PSCM_ERROR, .exit_value = SCM_VOID};
+        return 0;
+    }
     binding_t *binding = pscm_find_binding(vm->global, name);
     *error = (pscm_error){.status = binding ? PSCM_OK : PSCM_ERROR, .exit_value = SCM_VOID};
     if (!binding) {

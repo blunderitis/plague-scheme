@@ -8,7 +8,7 @@
 #include "runtime/session.h"
 #include "runtime/prims.h"
 
-enum { STEP_LIMIT = 10000, DEPTH_LIMIT = 128, ARGUMENT_LIMIT = SCM_APPLY_MAX_ARGS, SOURCE_LIMIT = 65536 };
+enum { STEP_LIMIT = 10000, DEPTH_LIMIT = 128, ARGUMENT_LIMIT = SCM_APPLY_MAX_ARGS };
 
 typedef struct binding {
     scm_val value;

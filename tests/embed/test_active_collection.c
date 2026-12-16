@@ -54,6 +54,38 @@ int main(void) {
     CHECK(pscm_vm_collect(vm) && pscm_vm_memory(vm).heap_bytes == baseline.heap_bytes);
     CHECK(!pscm_vm_memory(vm).source_forms);
 
+    /* Both single-expression procedures fit the bytecode subset. Keep an
+       allocated operand live across a collection in a later operand. */
+    s = (sample_t){.vm = vm};
+    CHECK(pscm_eval(vm, "call-operands",
+                    "(let ((step (lambda (n bytes ignored) (+ n (string-length bytes)))))"
+                    " (let loop ((n 0)) (if (= n 20480000) n"
+                    "  (loop (step n (make-string 4096) (sample))))))", &result, &error) == PSCM_OK);
+    CHECK(result == scm_from_fixnum(20480000) && s.drops > 10 &&
+          s.peak < baseline.heap_bytes + 2 * 1024 * 1024);
+    CHECK(pscm_vm_collect(vm) && pscm_vm_memory(vm).heap_bytes == baseline.heap_bytes);
+    CHECK(pscm_vm_memory(vm).source_forms == baseline.source_forms);
+
+    /* Keep more closures than the weak symbol table can hold. The unused
+       alternatives must never intern their names or pin them through code. */
+    pscm_handle *choices[1100];
+    scm_val choose = SCM_TRUE;
+    for (size_t i = 0; i < sizeof(choices) / sizeof(*choices); ++i) {
+        char source[80];
+        snprintf(source, sizeof(source), "(lambda (b) (if b 42 'unused%zu))", i);
+        CHECK(pscm_eval(vm, "choice", source, &result, &error) == PSCM_OK);
+        choices[i] = pscm_retain(vm, result);
+        CHECK(choices[i] && pscm_call(vm, result, 1, &choose, &result, &error));
+        CHECK(result == scm_from_fixnum(42));
+    }
+    CHECK(pscm_vm_collect(vm));
+    choose = SCM_FALSE;
+    CHECK(pscm_call(vm, pscm_value(choices[0]), 1, &choose, &result, &error));
+    CHECK(scm_is_symbol(result) && !strcmp(((scm_symbol_t *)scm_to_ptr(result))->name, "unused0"));
+    for (size_t i = 0; i < sizeof(choices) / sizeof(*choices); ++i) pscm_release(choices[i]);
+    CHECK(pscm_vm_collect(vm) && pscm_vm_memory(vm).heap_bytes == baseline.heap_bytes);
+    CHECK(pscm_vm_memory(vm).source_forms == baseline.source_forms);
+
     CHECK(pscm_vm_set_gc_interval(vm, 1));
     CHECK(pscm_eval(vm, "callbacks", "(reenter)", &result, &error) == PSCM_OK);
     CHECK(result == scm_from_fixnum(37));

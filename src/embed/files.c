@@ -3,6 +3,22 @@
 #include <stdlib.h>
 #include <string.h>
 
+source_status pscm_read_source(FILE *stream, char *buffer) {
+    size_t size = fread(buffer, 1, SOURCE_LIMIT + 1, stream);
+    if (ferror(stream)) return SOURCE_IO_ERROR;
+    if (size > SOURCE_LIMIT || memchr(buffer, 0, size)) return SOURCE_INVALID;
+    buffer[size] = 0;
+    return SOURCE_OK;
+}
+
+source_status pscm_read_path(const char *path, char *buffer) {
+    FILE *stream = fopen(path, "rb");
+    if (!stream) return SOURCE_OPEN_ERROR;
+    source_status status = pscm_read_source(stream, buffer);
+    if (fclose(stream)) return SOURCE_IO_ERROR;
+    return status;
+}
+
 int pscm_load_relative(void *context, const char *from, const char *path,
                          const char **filename, const char **source) {
     file_resolver_t *files = context;
@@ -20,17 +36,12 @@ int pscm_load_relative(void *context, const char *from, const char *path,
 #endif
         ) dir = 0;
     size_t n = strlen(path) + 1;
+    if (dir > SIZE_MAX - n) return 0;
     char *full = malloc(dir + n);
     if (!full) return 0;
     memcpy(full, from, dir);
     memcpy(full + dir, path, n);
-    FILE *stream = fopen(full, "rb");
-    if (!stream) { free(full); return 0; }
-    size_t size = fread(files->source, 1, SOURCE_MAX + 1, stream);
-    int ok = !ferror(stream) && size <= SOURCE_MAX && !memchr(files->source, 0, size);
-    fclose(stream);
-    if (!ok) { free(full); return 0; }
-    files->source[size] = 0;
+    if (pscm_read_path(full, files->source) != SOURCE_OK) { free(full); return 0; }
     free(files->filename);
     files->filename = full;
     *filename = full;
@@ -41,10 +52,10 @@ int pscm_load_relative(void *context, const char *from, const char *path,
 int pscm_load_library_file(void *context, const char *from, scm_val name,
                              const char **filename, const char **source) {
     // Map each name component to one directory or basename.
-    char *path = malloc(SOURCE_MAX + 1);
-    if (!path) return 0;
+    /* pscm_load_relative copies the path before reading into this buffer. */
+    file_resolver_t *files = context;
+    char *path = files->source;
     size_t used = 0;
-    int ok = 0;
     for (; scm_is_pair(name); name = scm_cdr(name)) {
         scm_val part = scm_car(name);
         const char *text;
@@ -57,19 +68,16 @@ int pscm_load_library_file(void *context, const char *from, scm_val name,
             text = s->data;
         } else if (scm_is_symbol(part)) {
             scm_symbol_t *symbol = scm_to_ptr(part);
-            if (memchr(symbol->name, 0, symbol->length)) goto done;
+            if (memchr(symbol->name, 0, symbol->length)) return 0;
             text = symbol->name;
-        } else goto done;
+        } else return 0;
         size_t n = strlen(text);
         if (!n || !strcmp(text, ".") || !strcmp(text, "..") || strpbrk(text, "/\\:") ||
-            used + n + 5 > SOURCE_MAX) goto done;
+            n > SOURCE_LIMIT || used + n + 5 > SOURCE_LIMIT) return 0;
         if (used) path[used++] = '/';
         memcpy(path + used, text, n);
         used += n;
     }
     memcpy(path + used, ".sld", 5);
-    ok = pscm_load_relative(context, from, path, filename, source);
-done:
-    free(path);
-    return ok;
+    return pscm_load_relative(context, from, path, filename, source);
 }

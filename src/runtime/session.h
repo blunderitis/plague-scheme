@@ -8,7 +8,7 @@ typedef struct scm_allocation scm_allocation_t;
 typedef struct { scm_allocation_t *pending; } scm_marker_t;
 typedef void (*scm_trace_fn)(scm_marker_t *, void *);
 typedef void (*scm_dispose_fn)(void *);
-enum { SCM_HANDLER_LIMIT = 64 };
+enum { SCM_HANDLER_LIMIT = 64, SCM_SYMBOL_TABLE_SIZE = 1024 };
 enum { SCM_CLOSURE_MANAGED_DATA = 1 };
 typedef struct {
     scm_val identity, escape_target, escape_value;
@@ -18,7 +18,7 @@ typedef struct {
 typedef struct {
     scm_allocation_t *allocations;
     size_t bytes;
-    scm_val symbols[1024];
+    scm_val symbols[SCM_SYMBOL_TABLE_SIZE];
     scm_host_services_t services;
     scm_val input_port, output_port, error_port;
     scm_control_t control;
@@ -38,6 +38,7 @@ void scm_runtime_enter(scm_runtime_session_t *session, scm_error_boundary_t *err
 void scm_runtime_leave(void);
 scm_val scm_unhandled_condition(scm_val object, const char *message);
 void scm_runtime_clear(scm_runtime_session_t *session);
+int scm_runtime_owns(const scm_runtime_session_t *session, scm_val value);
 void *scm_session_alloc(size_t size);
 void *scm_session_object(size_t size, scm_trace_fn trace, scm_dispose_fn dispose);
 void scm_mark_pointer(scm_marker_t *marker, void *ptr);

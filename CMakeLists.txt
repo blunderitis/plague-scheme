@@ -20,6 +20,10 @@ add_library(plague_scheme_embed STATIC
     src/runtime/promise.c
     src/runtime/types.c
     src/runtime/prims.c)
+option(PSCM_EXPERIMENTAL_BYTECODE "Use the prototype bytecode evaluator for small procedure bodies" OFF)
+if(PSCM_EXPERIMENTAL_BYTECODE)
+    target_compile_definitions(plague_scheme_embed PRIVATE PSCM_EXPERIMENTAL_BYTECODE)
+endif()
 target_include_directories(plague_scheme_embed PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_compile_features(plague_scheme_embed PUBLIC c_std_99)
 if(NOT WIN32)
@@ -52,6 +56,7 @@ if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
         add_executable(test_data tests/embed/test_data.c)
         target_link_libraries(test_data PRIVATE plague_scheme_embed)
         add_test(NAME evaluator_data COMMAND test_data)
+        set_tests_properties(evaluator_data PROPERTIES TIMEOUT 30)
         add_executable(test_control tests/embed/test_control.c)
         target_link_libraries(test_control PRIVATE plague_scheme_embed)
         add_test(NAME evaluator_control COMMAND test_control)
@@ -105,6 +110,8 @@ if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
                     ${CMAKE_CURRENT_SOURCE_DIR}/tests/conformance/run.py ${ARGN} ${case_args})
             endfunction()
             set(corpus "${CMAKE_CURRENT_SOURCE_DIR}/tests/conformance")
+            add_test(NAME evaluator_source_io COMMAND ${Python3_EXECUTABLE} "${corpus}/run_source_io.py"
+                $<TARGET_FILE:pscm-eval> $<TARGET_FILE:pscm>)
             add_test(NAME evaluator_bindings COMMAND ${Python3_EXECUTABLE} "${corpus}/run_bindings.py"
                 $<TARGET_FILE:pscm-eval> --results "${CMAKE_CURRENT_BINARY_DIR}/binding-results.tsv")
             add_test(NAME evaluator_optional_arguments COMMAND pscm-eval

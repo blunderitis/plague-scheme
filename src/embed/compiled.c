@@ -1,17 +1,8 @@
 #include "compiled.h"
 #include "internal.h"
-#include "files.h"
 #include "repl/loop.h"
 #include <string.h>
-#include <stdlib.h>
 #include <limits.h>
-
-#ifdef _WIN32
-#define process_environment _environ
-#else
-extern char **environ;
-#define process_environment environ
-#endif
 
 typedef struct {
     pscm_vm *vm;
@@ -53,46 +44,17 @@ int pscm_run_compiled_repl(char **argv, const pscm_compiled_import *imports, scm
                            const pscm_compiled_library *libraries, const pscm_compiled_slot *bindings,
                            void (*program)(void)) {
     pscm_error error;
-    pscm_vm *vm = pscm_vm_create(stdout, &error);
-    compiled_program context = {vm, imports, libraries, bindings, NULL, argv && argv[0] ? argv[0] : ".", program};
     file_resolver_t files = {0};
-    int status = 0;
-    if (vm) {
-        pscm_vm_set_budget(vm, UINT_MAX);
-        pscm_vm_set_gc_interval(vm, 1024 * 1024);
-        vm->compiled_roots = roots;
-        pscm_vm_set_include_resolver(vm, pscm_load_relative, &files);
-        pscm_vm_set_library_resolver(vm, pscm_load_library_file, &files);
-    }
-    pscm_status outcome = PSCM_OK;
-    if (!vm || !pscm_vm_set_process_context(vm, (const char *const *)argv,
-                                             (const char *const *)process_environment, &error) ||
-        !pscm_with_vm(vm, run, &context, 0, NULL, NULL, &error)) {
-        outcome = error.status;
-        if (outcome != PSCM_EXIT && outcome != PSCM_EMERGENCY_EXIT)
-            fprintf(stderr, "%s\n", error.message);
-    } else if (bindings) {
-        char *buffer = malloc(SOURCE_MAX + 2);
-        if (buffer) {
-            outcome = pscm_repl_loop(vm, buffer, &error);
-            free(buffer);
-        } else {
-            fputs("Out of memory\n", stderr);
-            outcome = PSCM_ERROR;
-        }
-    }
-    if (outcome != PSCM_OK) {
-        if (outcome == PSCM_EXIT || outcome == PSCM_EMERGENCY_EXIT) {
-            scm_val value = error.exit_value;
-            status = value == SCM_TRUE ? 0 : 1;
-            if (scm_is_fixnum(value) && scm_to_fixnum(value) >= 0 && scm_to_fixnum(value) <= 255)
-                status = (int)scm_to_fixnum(value);
-        } else {
-            status = 1;
-        }
-    }
+    pscm_vm *vm = pscm_cli_create((const char *const *)argv, &files, &error);
+    if (!vm) return 1;
+    pscm_vm_set_budget(vm, UINT_MAX);
+    vm->compiled_roots = roots;
+    compiled_program context = {vm, imports, libraries, bindings, NULL, argv[0], program};
+    pscm_status status = PSCM_OK;
+    if (!pscm_with_vm(vm, run, &context, 0, NULL, NULL, &error))
+        status = error.status;
+    else if (bindings)
+        status = pscm_cli_run(vm, NULL, 1, &error);
     if (context.source) pscm_release_form(vm, context.source);
-    pscm_vm_destroy(vm);
-    free(files.filename);
-    return status;
+    return pscm_cli_finish(vm, &files, status, &error);
 }

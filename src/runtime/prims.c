@@ -1188,29 +1188,37 @@ scm_val scm_not(scm_val v) {
     return scm_is_false(v) ? SCM_TRUE : SCM_FALSE;
 }
 
-// List operations
-scm_val scm_list_n(int argc, ...) {
-    if (argc == 0) return SCM_NIL;
-
-    va_list args;
-    va_start(args, argc);
-
-    // Build list in reverse, then reverse
-    scm_val result = SCM_NIL;
-    scm_val elements[argc];
-
-    for (int i = 0; i < argc; i++) {
-        elements[i] = va_arg(args, scm_val);
-    }
-    va_end(args);
-
-    for (int i = argc - 1; i >= 0; i--) {
-        result = scm_cons(elements[i], result);
-    }
-
+/* The variadic C entry points share Scheme's sequence constructors.
+   Use managed storage for argument lists too large for the local buffer. */
+static scm_val sequence_args(scm_builtin_id id, int argc, va_list args) {
+    scm_val local[16];
+    if (argc < 0 || (size_t)argc > SIZE_MAX / sizeof(scm_val))
+        scm_runtime_error("%s: invalid argument count", scm_builtin_name(id));
+    size_t n = (size_t)argc;
+    scm_val *values = n <= sizeof(local) / sizeof(*local) ? local : scm_session_alloc(n * sizeof(*values));
+    for (size_t i = 0; i < n; ++i) values[i] = va_arg(args, scm_val);
+    scm_val result = scm_builtin_invoke(id, n, values);
+    if (values != local) scm_session_free(values);
     return result;
 }
 
+#define SEQUENCE_WRAPPER(name, id)                        \
+    scm_val name(int argc, ...) {                         \
+        va_list args;                                     \
+        va_start(args, argc);                             \
+        scm_val value = sequence_args(id, argc, args);     \
+        va_end(args);                                     \
+        return value;                                     \
+    }
+SEQUENCE_WRAPPER(scm_list_n, SCM_BUILTIN_LIST_VALUES)
+SEQUENCE_WRAPPER(scm_string_n, SCM_BUILTIN_STRING)
+SEQUENCE_WRAPPER(scm_vector_n, SCM_BUILTIN_VECTOR)
+SEQUENCE_WRAPPER(scm_bytevector_n, SCM_BUILTIN_BYTES)
+SEQUENCE_WRAPPER(scm_string_append_n, SCM_BUILTIN_STRING_APPEND)
+SEQUENCE_WRAPPER(scm_bytevector_append_n, SCM_BUILTIN_BYTEVECTOR_APPEND)
+#undef SEQUENCE_WRAPPER
+
+// List operations
 scm_val scm_length(scm_val lst) {
     if (scm_listp(lst) == SCM_FALSE) scm_runtime_error("length: not a proper list");
     int64_t len = 0;
@@ -1474,15 +1482,21 @@ static scm_string_t *as_string(scm_val v) {
 
 static uint32_t get_char(scm_val c, const char *proc);
 
+static uint32_t next_character(const scm_string_t *s, size_t *pos) {
+    uint32_t cp;
+    unsigned width = utf8_decode(s->data + *pos, s->length - *pos, &cp);
+    if (!width) scm_runtime_error("invalid UTF-8 string");
+    *pos += width;
+    return cp;
+}
+
 static size_t byte_offset(const scm_string_t *s, size_t index) {
-    if (index > scm_string_characters(s)) scm_runtime_error("string index out of bounds");
-    if (scm_string_characters(s) == s->length) return index;
-    if (index == scm_string_characters(s)) return s->length;
+    size_t count = scm_string_characters(s);
+    if (index > count) scm_runtime_error("string index out of bounds");
+    if (count == s->length) return index;
+    if (index == count) return s->length;
     size_t pos = 0;
-    while (index--) {
-        uint32_t cp;
-        pos += utf8_decode(s->data + pos, s->length - pos, &cp);
-    }
+    while (index--) next_character(s, &pos);
     return pos;
 }
 
@@ -1526,8 +1540,7 @@ typedef struct {
 
 static int follows_cased(const scm_string_t *s, size_t pos) {
     while (pos < s->length) {
-        uint32_t cp;
-        pos += utf8_decode(s->data + pos, s->length - pos, &cp);
+        uint32_t cp = next_character(s, &pos);
         unsigned flags = unicode_properties(cp);
         if (!(flags & U_CASE_IGNORABLE)) return (flags & U_CASED) != 0;
     }
@@ -1537,8 +1550,7 @@ static int follows_cased(const scm_string_t *s, size_t pos) {
 static int next_mapped(case_cursor_t *c, unicode_case_t mode, uint32_t *out) {
     if (c->next == c->count) {
         if (c->pos == c->s->length) return 0;
-        uint32_t cp;
-        c->pos += utf8_decode(c->s->data + c->pos, c->s->length - c->pos, &cp);
+        uint32_t cp = next_character(c->s, &c->pos);
         c->count = unicode_full_case(cp, mode, c->mapped);
         if (mode == CASE_LOWER) {
             unsigned flags = unicode_properties(cp);
@@ -1634,42 +1646,6 @@ scm_val scm_substring(scm_val s, scm_val start, scm_val end) {
     return scm_make_string(str->data + at, byte_offset(str, r.end) - at);
 }
 
-scm_val scm_string_append_n(int argc, ...) {
-    if (argc == 0) return scm_make_string("", 0);
-
-    va_list args;
-    size_t total_len = 0;
-
-    // First pass: calculate total length
-    va_start(args, argc);
-    for (int i = 0; i < argc; i++) {
-        scm_val s = va_arg(args, scm_val);
-        if (!scm_is_string(s)) type_error("string-append", "string", s);
-        scm_string_t *str = (scm_string_t *)scm_to_ptr(s);
-        total_len += str->length;
-    }
-    va_end(args);
-
-    // Allocate result
-    char *buf = malloc(total_len + 1);
-    char *p = buf;
-
-    // Second pass: copy strings
-    va_start(args, argc);
-    for (int i = 0; i < argc; i++) {
-        scm_val s = va_arg(args, scm_val);
-        scm_string_t *str = (scm_string_t *)scm_to_ptr(s);
-        memcpy(p, str->data, str->length);
-        p += str->length;
-    }
-    va_end(args);
-    *p = '\0';
-
-    scm_val result = scm_make_string(buf, total_len);
-    free(buf);
-    return result;
-}
-
 static void append_character(scm_string_t *s, scm_val v) {
     s->length += utf8_encode(get_char(v, "string"), s->data + s->length);
     s->data[s->length] = 0;
@@ -1680,12 +1656,9 @@ static scm_val characters_list(scm_string_t *s, slice_t r) {
     size_t at = byte_offset(s, r.start), end = byte_offset(s, r.end);
     while (end > at) {
         size_t pos = end - 1;
-        while (((unsigned char)s->data[pos] & 0xc0) == 0x80)
-            pos--;
-        uint32_t cp;
-        utf8_decode(s->data + pos, end - pos, &cp);
-        result = scm_cons(scm_make_char(cp), result);
+        while (pos > at && ((unsigned char)s->data[pos] & 0xc0) == 0x80) pos--;
         end = pos;
+        result = scm_cons(scm_make_char(next_character(s, &pos)), result);
     }
     return result;
 }
@@ -1743,16 +1716,6 @@ scm_val scm_prim_make_string(int argc, ...) {
     uint32_t cp = argc == 2 ? get_char(va_arg(ap, scm_val), "make-string") : ' ';
     va_end(ap);
     return make_string_fill(length, cp);
-}
-
-scm_val scm_string_n(int argc, ...) {
-    scm_val v = scm_string_buffer(argc);
-    va_list ap;
-    va_start(ap, argc);
-    for (int i = 0; i < argc; i++)
-        append_character(scm_to_ptr(v), va_arg(ap, scm_val));
-    va_end(ap);
-    return v;
 }
 
 // ============== Character operations ==============
@@ -1955,18 +1918,6 @@ scm_val scm_prim_make_vector(int argc, ...) {
     return scm_make_vector((size_t)len, fill);
 }
 
-scm_val scm_vector_n(int argc, ...) {
-    scm_val vec = scm_make_vector((size_t)argc, SCM_VOID);
-    scm_vector_t *v = (scm_vector_t *)scm_to_ptr(vec);
-    va_list args;
-    va_start(args, argc);
-    for (int i = 0; i < argc; i++) {
-        v->elements[i] = va_arg(args, scm_val);
-    }
-    va_end(args);
-    return vec;
-}
-
 // ============== Deep equality ==============
 
 static scm_val equal_atomic(scm_val a, scm_val b) {
@@ -2070,56 +2021,34 @@ scm_val scm_equal(scm_val a, scm_val b) {
 
 // ============== List search operations ==============
 
-scm_val scm_memq(scm_val obj, scm_val lst) {
-    while (scm_is_pair(lst)) {
-        if (scm_eq(obj, scm_car(lst)) == SCM_TRUE) return lst;
-        lst = scm_cdr(lst);
+scm_val scm_list_step(scm_val current, scm_val *slow, size_t step, const char *operation) {
+    scm_val next = scm_cdr(current);
+    if (step & 1u) *slow = scm_cdr(*slow);
+    if (next == *slow) scm_runtime_error("%s: circular list", operation);
+    return next;
+}
+
+static scm_val find_item(scm_val obj, scm_val list, int association,
+                         scm_val (*equal)(scm_val, scm_val), scm_val comparator) {
+    scm_val slow = list;
+    for (size_t step = 0; scm_is_pair(list); step++) {
+        scm_val item = scm_car(list);
+        if (!association || !equal || scm_is_pair(item)) {
+            scm_val key = association ? scm_car(item) : item;
+            scm_val match = equal ? equal(obj, key) : scm_call_array(comparator, 2, (scm_val[]){obj, key});
+            if (scm_is_truthy(match)) return association ? item : list;
+        }
+        list = scm_list_step(list, &slow, step, association ? "assoc" : "member");
     }
     return SCM_FALSE;
 }
 
-scm_val scm_memv(scm_val obj, scm_val lst) {
-    while (scm_is_pair(lst)) {
-        if (scm_eqv(obj, scm_car(lst)) == SCM_TRUE) return lst;
-        lst = scm_cdr(lst);
-    }
-    return SCM_FALSE;
-}
-
-scm_val scm_member(scm_val obj, scm_val lst) {
-    while (scm_is_pair(lst)) {
-        if (scm_equal(obj, scm_car(lst)) == SCM_TRUE) return lst;
-        lst = scm_cdr(lst);
-    }
-    return SCM_FALSE;
-}
-
-scm_val scm_assq(scm_val obj, scm_val alist) {
-    while (scm_is_pair(alist)) {
-        scm_val pair = scm_car(alist);
-        if (scm_is_pair(pair) && scm_eq(obj, scm_car(pair)) == SCM_TRUE) return pair;
-        alist = scm_cdr(alist);
-    }
-    return SCM_FALSE;
-}
-
-scm_val scm_assv(scm_val obj, scm_val alist) {
-    while (scm_is_pair(alist)) {
-        scm_val pair = scm_car(alist);
-        if (scm_is_pair(pair) && scm_eqv(obj, scm_car(pair)) == SCM_TRUE) return pair;
-        alist = scm_cdr(alist);
-    }
-    return SCM_FALSE;
-}
-
-scm_val scm_assoc(scm_val obj, scm_val alist) {
-    while (scm_is_pair(alist)) {
-        scm_val pair = scm_car(alist);
-        if (scm_is_pair(pair) && scm_equal(obj, scm_car(pair)) == SCM_TRUE) return pair;
-        alist = scm_cdr(alist);
-    }
-    return SCM_FALSE;
-}
+scm_val scm_memq(scm_val obj, scm_val list)   { return find_item(obj, list, 0, scm_eq, SCM_VOID); }
+scm_val scm_memv(scm_val obj, scm_val list)   { return find_item(obj, list, 0, scm_eqv, SCM_VOID); }
+scm_val scm_member(scm_val obj, scm_val list) { return find_item(obj, list, 0, scm_equal, SCM_VOID); }
+scm_val scm_assq(scm_val obj, scm_val list)   { return find_item(obj, list, 1, scm_eq, SCM_VOID); }
+scm_val scm_assv(scm_val obj, scm_val list)   { return find_item(obj, list, 1, scm_eqv, SCM_VOID); }
+scm_val scm_assoc(scm_val obj, scm_val list)  { return find_item(obj, list, 1, scm_equal, SCM_VOID); }
 
 // ============== More list operations ==============
 
@@ -2275,66 +2204,12 @@ scm_val scm_prim_make_bytevector(int argc, ...) {
     return scm_make_bytevector((size_t)len, fillbyte);
 }
 
-scm_val scm_bytevector_n(int argc, ...) {
-    scm_val bv = scm_make_bytevector((size_t)argc, 0);
-    scm_bytevector_t *b = (scm_bytevector_t *)scm_to_ptr(bv);
-    va_list args;
-    va_start(args, argc);
-    for (int i = 0; i < argc; i++) {
-        scm_val v = va_arg(args, scm_val);
-        if (!scm_is_fixnum(v)) {
-            type_error("bytevector", "integer", v);
-        }
-        int64_t val = scm_to_fixnum(v);
-        if (val < 0 || val > 255) {
-            scm_runtime_error("bytevector: byte value out of range\n");
-        }
-        b->data[i] = (uint8_t)val;
-    }
-    va_end(args);
-    return bv;
-}
-
 scm_val scm_bytevector_copy(scm_val bv) {
     if (!scm_is_bytevector(bv)) type_error("bytevector-copy", "bytevector", bv);
     scm_bytevector_t *src = (scm_bytevector_t *)scm_to_ptr(bv);
     scm_val result = scm_make_bytevector(src->length, 0);
     scm_bytevector_t *dst = (scm_bytevector_t *)scm_to_ptr(result);
     memcpy(dst->data, src->data, src->length);
-    return result;
-}
-
-scm_val scm_bytevector_append_n(int argc, ...) {
-    if (argc == 0) return scm_make_bytevector(0, 0);
-
-    va_list args;
-    size_t total_len = 0;
-
-    // First pass: calculate total length
-    va_start(args, argc);
-    for (int i = 0; i < argc; i++) {
-        scm_val bv = va_arg(args, scm_val);
-        if (!scm_is_bytevector(bv)) type_error("bytevector-append", "bytevector", bv);
-        scm_bytevector_t *b = (scm_bytevector_t *)scm_to_ptr(bv);
-        total_len += b->length;
-    }
-    va_end(args);
-
-    // Allocate result
-    scm_val result = scm_make_bytevector(total_len, 0);
-    scm_bytevector_t *dst = (scm_bytevector_t *)scm_to_ptr(result);
-    size_t offset = 0;
-
-    // Second pass: copy bytes
-    va_start(args, argc);
-    for (int i = 0; i < argc; i++) {
-        scm_val bv = va_arg(args, scm_val);
-        scm_bytevector_t *b = (scm_bytevector_t *)scm_to_ptr(bv);
-        memcpy(dst->data + offset, b->data, b->length);
-        offset += b->length;
-    }
-    va_end(args);
-
     return result;
 }
 
@@ -3805,8 +3680,7 @@ static scm_val string_vector(void *data, size_t n, const scm_val *v) {
     scm_vector_t *dest = scm_to_ptr(out);
     size_t pos = byte_offset(s, r.start);
     for (size_t i = 0; i < dest->length; i++) {
-        uint32_t cp;
-        pos += utf8_decode(s->data + pos, s->length - pos, &cp);
+        uint32_t cp = next_character(s, &pos);
         dest->elements[i] = scm_make_char(cp);
     }
     return out;
@@ -3857,13 +3731,11 @@ static scm_val make_list(void *data, size_t argc, const scm_val *v) {
 }
 static scm_val list_copy(scm_val input) {
     scm_val out = input, *tail = &out, slow = input;
-    unsigned parity = 0;
+    size_t step = 0;
     while (scm_is_pair(input)) {
         *tail = scm_cons(scm_car(input), SCM_NIL);
         tail = &((scm_pair_t *)scm_to_ptr(*tail))->cdr;
-        input = scm_cdr(input);
-        if (parity++ & 1u) slow = scm_cdr(slow);
-        if (input == slow) scm_runtime_error("list-copy: circular list");
+        input = scm_list_step(input, &slow, step++, "list-copy");
     }
     *tail = input;
     return out;
@@ -3872,12 +3744,7 @@ static scm_val list_copy(scm_val input) {
 static scm_val search_list(void *data, size_t argc, const scm_val *v) {
     const primitive_t *p = data;
     if (argc == 2) return p->binary(v[0], v[1]);
-    for (scm_val list = v[1]; scm_is_pair(list); list = scm_cdr(list)) {
-        scm_val item = scm_car(list);
-        scm_val args[] = {v[0], p->binary == scm_assoc ? scm_car(item) : item};
-        if (scm_is_truthy(scm_call_array(v[2], 2, args))) return p->binary == scm_assoc ? item : list;
-    }
-    return SCM_FALSE;
+    return find_item(v[0], v[1], p->binary == scm_assoc, NULL, v[2]);
 }
 
 static const primitive_t shared_primitives[] = {
