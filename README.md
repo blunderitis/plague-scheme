@@ -1,304 +1,68 @@
 # Plague Scheme
 
-A Scheme-to-C compiler targeting R7RS-small, designed for both standalone programs and embedding in C/C++ applications.
+Plague Scheme is an embeddable Scheme evaluator and a Scheme-to-C compiler targeting R7RS-small. A C or C++ application can keep a Scheme VM alive across callbacks, or compile its Scheme code ahead of time and register native procedures at startup. Both engines use the same runtime values and numeric operations. [Documentation index](docs/README.md)
 
-## Features
+## Build and run
 
-- **R7RS-small target** - The embedded evaluator and Scheme-to-C compiler pass 173 portable programs, behavioral probes for all 557 Appendix A bindings and all 1,240 assertions in the unmodified Chibi R7RS-small fixture on 64-bit Windows and Linux. [Windows qualification](docs/R7RS-WINDOWS.md) · [Linux qualification](docs/R7RS-LINUX.md) · [Compatibility roadmap](docs/R7RS-ROADMAP.md)
-- **Compiles to portable C99** - Generated code works on any platform with a C compiler
-- **Embedded tail calls** - The evaluator runs a million mutual tail calls through its explicit evaluation loop
-- **First-class continuations** - The evaluator supports repeated `call/cc` re-entry, including across host calls and collection
-- **Hygienic macros** - `syntax-rules` with proper hygiene
-- **Numeric tower** - Fixnums, flonums, rationals, and complex numbers. See the [data and numeric profile](docs/DATA-NUMERIC-PROFILE.md) for exact ranges, precision and supported syntax
-- **Embeddable** - Easy integration into C/C++ applications
-- **Optional GC** - Boehm garbage collector support for long-running programs
-
-## Building
-
-### Requirements
-
-- C99 compiler (clang recommended)
-- [Ninja](https://ninja-build.org/) build system
-- Optional: [Boehm GC](https://www.hboehm.info/gc/) for garbage collection
-
-### Build
-
-```bash
-# Linux build with Clang, Ninja and Python 3
-cmake -S . -B build/native -G Ninja -DCMAKE_C_COMPILER=clang -DBUILD_TESTING=ON
-cmake --build build/native --target pscm pscm-eval pscm-repl
-```
-
-## Usage
-
-### Compiling Scheme Programs
-
-```bash
-# Compile Scheme to C
-./build/native/pscm program.scm -o program.c
-
-# Compile the generated C to executable
-clang program.c build/native/libplague_scheme_embed.a -Isrc -lm -o program
-
-# Run
-./program
-```
-
-The static library supplies the runtime, reader and evaluator services used by generated C. A compiled program using `eval`, `environment` or `load` runs with a persistent evaluator. Compiled and evaluated procedures share continuations, runtime values and the mutable locations exported by statically imported libraries. The compiler resolves library files relative to the importing file and searches directories supplied with `-L`.
-
-### Example Program
-
-```scheme
-; hello.scm
-(define (factorial n)
-  (if (= n 0)
-      1
-      (* n (factorial (- n 1)))))
-
-(display "10! = ")
-(display (factorial 10))
-(newline)
-```
-
-```bash
-./build/native/pscm hello.scm -o hello.c
-clang hello.c build/native/libplague_scheme_embed.a -Isrc -lm -o hello
-./hello
-# Output: 10! = 3628800
-```
-
-### Compiler Options
-
-```
-Usage: pscm [options] <input.scm>
-Options:
-  -o <file>    Output file (default: stdout)
-  -L <dir>     Add library search path
-  --repl       Start an evaluator REPL after compiled initialization
-  -t           Tokenize only (debug)
-  -p           Parse only (debug)
-  -h           Show help
-```
-
-### Interactive REPL
-
-```bash
-./build/bin/pscm-repl.exe
-```
-
-The REPL evaluates input in a persistent VM. Use `ninja pscm-eval` and `./build/bin/pscm-eval.exe script.scm` to run a multi-form file. Add `--repl` before the filename to continue interactively.
-
-To work with a compiled program, pass `--repl` to **the compiler**. The resulting executable runs its top-level forms once, then starts the evaluator prompt in the same VM. For the factorial example above:
+On Linux, build from the repository root with CMake 3.20 or newer, Ninja, Clang and Clang++. Install Python 3 to run the conformance suite. The platform guides describe the Windows toolchain and the extra tools used for qualification. [Windows](docs/R7RS-WINDOWS.md#reproduce-the-results) · [Linux](docs/R7RS-LINUX.md#reproduce-the-checks)
 
 ```sh
-./build/native/pscm --repl hello.scm -o hello.c
-clang hello.c build/native/libplague_scheme_embed.a -Isrc -lm -o hello
-./hello
-# 10! = 3628800
-# > (factorial 6)
-# 720
+cmake -S . -B build/native -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
+cmake --build build/native
 ```
 
-Top-level variables and procedures defined by the program use the same mutable locations in compiled code and at the prompt. You can use `set!`, redefine a procedure, and pass an evaluated closure to a compiled function. The prompt starts with the interaction environment; use `import` there for additional library names and exported macros. Program-local compile-time macro definitions are scoped to compilation. EOF leaves the prompt, and `(exit 17)` returns process status 17.
+The included counter keeps its state in a closure. Running the file prints `3`. With `--repl`, you can call the same counter again in the session that loaded it. [Counter source](examples/counter.scm)
 
-The evaluator supports user libraries, renamed macro and procedure imports,
-and includes relative to the source file. Hosts can supply both library and
-include source from memory. [Embedding guide](docs/EMBEDDING.md#library-system)
-
-### Playable embedding examples
-
-[SDL Breakout](https://github.com/mandala-dev/plague-scheme-examples/tree/main/sdl-breakout) runs its game rules in a persistent Scheme VM. The SDL host supplies input, graphics, and audio. [Cavern](https://github.com/mandala-dev/plague-scheme-examples/tree/main/cavern) uses the same embedding API for a room-based adventure with flight, combat, equipment and checkpoints.
-
-## Supported R7RS Features
-
-The optional dense linear algebra library provides double-precision matrix multiplication and linear solves in evaluated and compiled Scheme. [Build instructions and API](docs/LINALG.md)
-
-The compiler also provides a small R7RS-large hash-table extension for string-keyed maps and other comparator-defined keys. See the [hash-table example](docs/EMBEDDING.md#hash-tables).
-
-### Core Forms
-- `lambda`, `if`, `define`, `set!`, `quote`, `quasiquote`
-
-### Derived Forms
-- `let`, `let*`, `letrec`, `letrec*`
-- `cond`, `case`, `and`, `or`, `when`, `unless`
-- `do`, `begin`
-
-### Macros
-- `define-syntax` with `syntax-rules`
-- Hygienic macro expansion
-- Ellipsis patterns (`...`)
-
-### Continuations
-- `call/cc` / `call-with-current-continuation`
-- `call-with-values`, `values`
-- `dynamic-wind`
-
-### Data Types
-- Pairs and lists
-- Vectors
-- Strings and characters
-- Symbols
-- Bytevectors
-- Booleans
-
-### Numeric Tower
-- Fixnums (62-bit signed integers)
-- Flonums (IEEE 754 doubles)
-- Exact rationals
-- Complex numbers
-
-### I/O
-- Ports (input/output, textual/binary)
-- File I/O
-- String ports
-
-### Exceptions
-- `raise`, `raise-continuable`
-- `guard`, `with-exception-handler`
-- Error objects
-
-### Libraries
-- `define-library` support
-- `export`, `import`, `begin` clauses
-- Standard library recognition (`(scheme base)`, etc.)
-
-## Project structure
-
-| Location | Contents |
-| --- | --- |
-| `src/compiler/`, `src/repl/` | Scheme-to-C compiler and REPL |
-| `src/runtime/`, `src/embed/` | Runtime and embedded evaluator |
-| `src/stdlib/`, `lib/` | Scheme prelude and library sources |
-| `examples/` | Example programs |
-| `tests/scheme/` | Scheme regression fixtures |
-| `tests/embed/` | C host integration tests |
-| `tests/conformance/` | R7RS test cases and runner |
-| `docs/` | Embedding guide and compatibility roadmap |
-| `build/` | Local executables, objects and test output |
-
-## Embedding in C/C++
-
-Plague Scheme is designed for easy embedding. See [docs/EMBEDDING.md](docs/EMBEDDING.md) for the complete API reference.
-
-### Quick Example
-
-```c
-#include "runtime/types.h"
-#include "runtime/prims.h"
-
-int main(void) {
-    scm_init();
-
-    // Create Scheme values
-    scm_val a = scm_from_fixnum(10);
-    scm_val b = scm_from_fixnum(20);
-    scm_val sum = scm_add(a, b);
-
-    printf("10 + 20 = %lld\n", (long long)scm_to_fixnum(sum));
-
-    scm_shutdown();
-    return 0;
-}
+```sh
+./build/native/pscm-eval examples/counter.scm
+./build/native/pscm-eval --repl examples/counter.scm
 ```
 
-## Garbage Collection
+At the prompt, `(count 4)` returns `7`. Run `./build/native/pscm-repl` for a fresh interactive VM. EOF exits the prompt.
 
-The embedded evaluator has a per-VM tracing collector. A host can collect between evaluations with `pscm_vm_collect` or enable collection during long Scheme calls with `pscm_vm_set_gc_interval`. Retained handles keep host values alive across either kind of collection. The runner and REPL use a 1 MiB interval. [Embedding guide](docs/EMBEDDING.md)
+## Compile the same program
 
-Generated programs with Scheme procedures or evaluator services use the VM collector between outer machine steps. The runtime also supports Boehm GC for allocations outside a VM.
+`pscm` writes C source. Link it with the runtime archive from the same build. The resulting executable prints `3`.
 
-```bash
-# Install Boehm GC
-# Ubuntu/Debian: sudo apt-get install libgc-dev
-# macOS: brew install bdw-gc
-# MSYS2: pacman -S mingw-w64-x86_64-gc
-
-# Compile with GC
-cmake -S . -B build/gc -G Ninja -DCMAKE_C_FLAGS=-DPSCM_USE_BOEHM_GC
-cmake --build build/gc --target plague_scheme_embed
-clang program.c build/gc/libplague_scheme_embed.a -Isrc -lgc -lm -o program
+```sh
+./build/native/pscm examples/counter.scm -o build/native/counter.c
+clang build/native/counter.c build/native/libplague_scheme_embed.a -Isrc -lm -o build/native/counter
+./build/native/counter
 ```
 
-## Implementation Notes
+To explore compiled bindings interactively, add `--repl` to the **compiler** command and relink. The executable runs its top-level forms once and opens an evaluator prompt in the same VM. At that prompt, `(count 4)` again returns `7`. Compiled procedures and the prompt share the program's top-level variable locations.
 
-### Compilation Pipeline
+Use `-L <dir>` to add a Scheme library search path. With `--host`, the generated file exports `pscm_compiled_main` for an application that supplies its own C entry point. Run `./build/native/pscm -h` for the full option list. [Compiled host setup](docs/EMBEDDING.md#register-native-procedures-in-a-compiled-application)
 
-```
-Scheme Source
-     │
-     ▼
-  Lexer → Tokens
-     │
-     ▼
-  Parser → S-expressions (AST)
-     │
-     ▼
-  Macro Expander → Expanded AST
-     │
-     ▼
-  Code Generator → C Code
-     │
-     ▼
-  C Compiler → Executable
-```
+## Embed Scheme in an application
 
-### CPS Transformation
+Link the CMake target `plague_scheme_embed` and include `embed/eval.h`. Create one VM with `pscm_vm_create`, register C procedures with `pscm_register`, and submit source with `pscm_eval`. Later submissions see the definitions and mutations from earlier ones. To keep a Scheme callback in C across collections, retain it with `pscm_retain`, invoke it with `pscm_call`, and release the handle when the host drops the callback. [Runnable C example](docs/EMBEDDING.md#complete-embedding-example) · [Public C API](src/embed/eval.h)
 
-Generated Scheme procedures use continuation-passing style (CPS) and a trampoline.
+A host controls when its VM collects. It can call `pscm_vm_collect` between evaluations or set an allocation interval for collection during long Scheme calls. The file runner and REPL use a 1 MiB interval. [Execution limits and collection](docs/EMBEDDING.md#execution-limits-and-collection)
 
-- Every function takes an extra continuation parameter
-- Tail calls return thunks instead of making direct calls
-- A trampoline loop executes thunks until a final value is reached
+## Language and libraries
 
-The embedded evaluator has its own explicit stack for pending Scheme work. Its tail-call and continuation tests run through the public C API. The compiler suite checks generated tail calls, multiple values, and continuation re-entry. [Control tests](tests/embed/test_control.c) and [roadmap](docs/R7RS-ROADMAP.md).
+- The evaluator and compiler support hygienic `syntax-rules`, proper tail calls, multiple values, `call/cc`, `dynamic-wind`, and R7RS-small libraries. Their platform reports track evidence separately, including 173 portable programs, probes for 557 standard bindings and 1,240 assertions from the pinned Chibi fixture. [Windows qualification](docs/R7RS-WINDOWS.md) · [Linux qualification](docs/R7RS-LINUX.md)
+- Exact integers extend through 2,048 bits of magnitude. The runtime also supports exact rationals, binary64 inexact reals, rectangular complex numbers and Unicode strings. [Data and numeric profile](docs/DATA-NUMERIC-PROFILE.md)
+- The `(scheme hash-table)` and `(scheme comparator)` extensions support maps with string keys and custom comparators. [Hash-table example](docs/EMBEDDING.md#hash-tables)
+- The optional `(plague linalg)` library exposes dense matrix multiplication and linear solves through CBLAS and LAPACKE. Enable `PSCM_ENABLE_LINALG` to use it from the evaluator, REPL or compiled application. [Build instructions and matrix API](docs/LINALG.md)
+- The evaluator has an opt-in bytecode prototype for small procedure bodies. Its guide records the supported expressions, fallback behavior and benchmark results. [Bytecode prototype](docs/BYTECODE-PROTOTYPE.md)
 
-### Value Representation
+## Examples and benchmarks
 
-Values use a tagged pointer scheme (64-bit):
-- Fixnums: Immediate (low bit = 0)
-- Heap objects: Tagged pointers (low bit = 1)
-- Special values: `#t`, `#f`, `()`, void, eof
+Clone `plague-scheme-examples` beside `plague-scheme` to build the applications against this checkout. SDL Breakout, Cavern and Arthur embed the evaluator for game logic. Macro Arcade exercises hygienic macros through four interactive demos. [Examples repository](https://github.com/mandala-dev/plague-scheme-examples) · [Macro Arcade](https://github.com/mandala-dev/plague-scheme-examples/tree/main/macro-arcade)
+
+Linalg Lab uses the matrix library to model a truss, project a four-pin poster, deform a map and fit a racetrack. Its independent Rust counterpart runs the same drag replay and compares framebuffer captures. On the recorded Linux software-rendered run, the compiler's continuation and closure changes reduced the poster's median frame time from 86.30 ms to 26.63 ms. [Scheme demos](https://github.com/mandala-dev/plague-scheme-examples/tree/main/linalg-lab) · [Rust benchmark and reproduction steps](https://github.com/mandala-dev/plague-scheme-examples/tree/main/linalg-lab-rust#measured-drag-performance)
 
 ## Testing
 
-Run the C embedding test with an out-of-source CMake build:
-
-```bash
-cmake -S . -B build/embed -G Ninja -DCMAKE_C_COMPILER=clang
-cmake --build build/embed
-ctest --test-dir build/embed --output-on-failure
+```sh
+ctest --test-dir build/native --output-on-failure
 ```
 
-Run a conformance case against the Ninja-built compiler:
-
-```bash
-python tests/conformance/run.py --compiler ./build/native/pscm --case lexical-shadow
-```
-
-```bash
-# Run a single test
-./build/native/pscm tests/scheme/test1.scm -o build/test.c
-clang build/test.c build/native/libplague_scheme_embed.a -Isrc -lm -o build/test
-./build/test
-
-# The test suite covers:
-# - Basic arithmetic
-# - Lambda and closures
-# - Tail call optimization
-# - call/cc and continuations
-# - Macros and hygiene
-# - Standard library functions
-# - Exception handling
-# - I/O operations
-```
+The suite includes public C API fixtures, evaluator and compiler regressions, library and macro tests, and retained-value checks during garbage collection. [Host tests](tests/embed) · [Conformance tests](tests/conformance) · [Compatibility roadmap](docs/R7RS-ROADMAP.md)
 
 ## License
 
-[MIT License](LICENSE)
-
-Bundled Unicode data and Chibi test fixtures carry their own notices. [Unicode license](src/runtime/UNICODE-LICENSE.txt) and [Chibi license](tests/conformance/chibi/COPYING).
-
-## Acknowledgments
-
-- R7RS-small specification: https://small.r7rs.org/
-- Boehm-Demers-Weiser GC: https://www.hboehm.info/gc/
+Plague Scheme uses the MIT License. Bundled Unicode data and Chibi test fixtures carry their own notices. [MIT license](LICENSE) · [Unicode license](src/runtime/UNICODE-LICENSE.txt) · [Chibi license](tests/conformance/chibi/COPYING)

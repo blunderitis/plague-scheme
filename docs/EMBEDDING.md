@@ -1,6 +1,6 @@
 # Plague Scheme Embedding API
 
-A C or C++ host can evaluate Scheme source in a persistent VM or link Scheme programs compiled to C.
+A C or C++ host can evaluate Scheme source in a persistent VM or link Scheme programs compiled to C. For a first integration, the complete example creates a VM, defines a Scheme procedure and calls it from C. [Evaluator example](#complete-embedding-example) · [Compiled host setup](#register-native-procedures-in-a-compiled-application) · [Documentation index](README.md)
 
 ## Persistent source evaluator
 
@@ -119,15 +119,15 @@ Parser and host allocations are outside the heap byte count.
 
 [Public interface](../src/embed/eval.h) and [C host and callback example](../tests/embed/test_eval.c)
 
-Build with `ninja pscm-eval pscm-repl`. Run a file with
-`build/bin/pscm-eval.exe script.scm`. Start an interactive session with
-`build/bin/pscm-repl.exe`, or preload definitions with
-`build/bin/pscm-eval.exe --repl script.scm`. The REPL prints expression
+With the CMake build from the [project quick start](../README.md#build-and-run), run a file with
+`./build/native/pscm-eval script.scm`. Start an interactive session with
+`./build/native/pscm-repl`, or preload definitions with
+`./build/native/pscm-eval --repl script.scm`. The REPL prints expression
 results and continues after errors. Batch mode prints only explicit output.
 Both REPLs reject input containing a NUL byte before evaluating that submission.
 The file runner and REPL accept up to 64 KiB per submission.
 For a long computation, set the step budget before the filename, for example
-`build/bin/pscm-eval.exe --steps 30000000 script.scm`.
+`./build/native/pscm-eval --steps 30000000 script.scm`.
 
 ### Command line, environment and exit
 
@@ -161,55 +161,21 @@ An exit during script preload ends the CLI before the first REPL prompt.
 
 ## Embedding compiled Scheme
 
-## Quick Start
+For a standalone executable, compile a Scheme file and link the generated C with the runtime archive. The following commands run from the project root after the Linux build in the quick start. They print `3`. [Build the tools](../README.md#build-and-run)
 
-### 1. Compile Scheme to C
-
-```bash
-./build/bin/pscm.exe myprogram.scm -o myprogram.c
+```sh
+./build/native/pscm examples/counter.scm -o build/native/counter.c
+clang build/native/counter.c build/native/libplague_scheme_embed.a -Isrc -lm -o build/native/counter
+./build/native/counter
 ```
 
-### 2. Compile and Link
-
-```bash
-clang myprogram.c src/runtime/types.c src/runtime/prims.c -Isrc -o myprogram
-```
-
-Or using the pre-built object files:
-
-```bash
-clang myprogram.c build/obj/runtime/types.o build/obj/runtime/prims.o -Isrc -o myprogram
-```
+For a native application that owns `main`, compile with `--host`. Its initialization callback can register native procedures before compiled Scheme runs. Add `--repl` to expose the compiled program's top-level bindings at an evaluator prompt. [Native registration](#register-native-procedures-in-a-compiled-application) · [C host fixture](../tests/embed/test_compiled_host.c) · [Scheme fixture](../tests/embed/compiled-host.scm)
 
 ## Generated Code Structure
 
-The compiler generates a C file with this structure:
+The compiler emits C code for top-level forms, procedures and their captured variables. A compiled tail call returns a pending call to the trampoline. When a computation can resume later, its return continuation keeps the values it will need. Immutable captures store a Scheme value directly. A captured variable that can be assigned shares a location across closures.
 
-```c
-#include "runtime/types.h"
-#include "runtime/prims.h"
-#include <stdio.h>
-
-// Global variables for top-level definitions
-static scm_val _g_myvar;
-
-// Lambda/closure definitions
-static scm_val _lambda_0(scm_val _closure, scm_val _k, scm_val _arg0) {
-    // ... closure body ...
-}
-
-// Main entry point
-static void _run_main(void) {
-    // Top-level expressions executed here
-}
-
-int main(void) {
-    scm_init();
-    _run_main();
-    scm_shutdown();
-    return 0;
-}
-```
+For a program using evaluator services, the generated entry point creates a VM, installs the compiled library bindings and runs the top-level code. Use the generated `pscm_compiled_main` entry point to supply host initialization. [Compiled entry point](../src/embed/compiled.h)
 
 ## Value Representation
 
@@ -265,12 +231,7 @@ scm_is_complex(v)    // Is a complex number?
 
 ## Runtime Initialization
 
-Before using any Scheme values or functions:
-
-```c
-void scm_init(void);      // Initialize runtime (required)
-void scm_shutdown(void);  // Clean up (optional but recommended)
-```
+An embedding host creates and destroys its VM through `pscm_vm_create` and `pscm_vm_destroy`. Generated executables initialize their own runtime. The lower-level `scm_init` and `scm_shutdown` functions serve standalone C code that uses the runtime directly.
 
 ## Creating Values
 
@@ -345,22 +306,7 @@ scm_val bv = scm_make_bytevector(100, 0);  // 100 bytes, all zeros
 
 ## Calling Scheme Procedures from C
 
-Scheme procedures are represented as closures. To call a procedure:
-
-```c
-// Simple call (handles trampolining automatically)
-scm_val result = scm_call(procedure, argc, arg1, arg2, ...);
-```
-
-Example:
-
-```c
-// Assuming 'add' is a Scheme procedure (lambda (a b) (+ a b))
-extern scm_val _g_add;  // From generated code
-
-scm_val sum = scm_call(_g_add, 2, scm_from_fixnum(10), scm_from_fixnum(20));
-printf("Sum: %lld\n", (long long)scm_to_fixnum(sum));
-```
+Use `pscm_lookup` to get a named procedure from the VM. Pass it to `pscm_call` with an argument count, an array of Scheme values, and destinations for the result and diagnostic. A zero return signals failure. Retain the procedure if C will keep it across collection. [Complete example](#complete-embedding-example) · [Handle lifetime](#host-bindings-and-lifetime)
 
 ## Arithmetic Operations
 
@@ -477,94 +423,57 @@ scm_val result = scm_trampoline(thunk);
 
 ## Complete Embedding Example
 
+Save this as `host.c`. C defines `advance` in the VM, looks it up, and calls it with an immediate integer argument. The host checks both evaluation and invocation before reading the result.
+
 ```c
-#include "runtime/types.h"
-#include "runtime/prims.h"
+#include "embed/eval.h"
+#include <inttypes.h>
 #include <stdio.h>
 
-// Include your compiled Scheme code
-// (or declare extern for the globals you need)
+int main(void) {
+    pscm_error error;
+    pscm_vm *vm = pscm_vm_create(stdout, &error);
+    if (!vm) {
+        fprintf(stderr, "%s\n", error.message);
+        return 1;
+    }
 
-int main(int argc, char **argv) {
-    // Initialize the Scheme runtime
-    scm_init();
+    scm_val advance, result;
+    scm_val delta = scm_from_fixnum(4);
+    int ok = pscm_eval(vm, "counter.scm", "(define (advance n) (+ 3 n))",
+                       NULL, &error) == PSCM_OK
+          && pscm_lookup(vm, "advance", &advance, &error)
+          && pscm_call(vm, advance, 1, &delta, &result, &error);
+    if (ok) printf("%" PRId64 "\n", scm_to_fixnum(result));
+    else fprintf(stderr, "%s\n", error.message);
 
-    // Create some Scheme values
-    scm_val a = scm_from_fixnum(10);
-    scm_val b = scm_from_fixnum(20);
-
-    // Perform arithmetic
-    scm_val sum = scm_add(a, b);
-    printf("10 + 20 = %lld\n", (long long)scm_to_fixnum(sum));
-
-    // Create a list
-    scm_val lst = scm_list_n(3,
-        scm_from_fixnum(1),
-        scm_from_fixnum(2),
-        scm_from_fixnum(3));
-
-    // Print the list
-    printf("List: ");
-    scm_display(lst);
-    scm_newline();
-
-    // Get list length
-    scm_val len = scm_length(lst);
-    printf("Length: %lld\n", (long long)scm_to_fixnum(len));
-
-    // Clean up
-    scm_shutdown();
-    return 0;
+    pscm_vm_destroy(vm);
+    return ok ? 0 : 1;
 }
 ```
 
-Compile with:
+From the project root on Linux, link against the same archive as the Scheme tools. Running the program prints `7`.
 
-```bash
-clang myapp.c src/runtime/types.c src/runtime/prims.c -Isrc -o myapp
+```sh
+clang host.c build/native/libplague_scheme_embed.a -Isrc -lm -o build/native/host
+./build/native/host
+```
+
+A CMake host can add the sibling checkout and inherit the include path and link dependencies from the library target.
+
+```cmake
+cmake_minimum_required(VERSION 3.20)
+project(counter_host LANGUAGES C)
+add_subdirectory(../plague-scheme plague-scheme)
+add_executable(counter_host host.c)
+target_link_libraries(counter_host PRIVATE plague_scheme_embed)
 ```
 
 ## Memory management for compiled programs
 
-Standalone generated C programs have two allocator options.
+Programs using the compiled VM runner have a per-VM tracing collector. Generated code registers its live top-level values as roots. Collection can run between outer machine steps, including during long-running compiled Scheme calls. A host that creates its own evaluator VM starts with manual collection and can opt into an allocation interval. [Execution limits and collection](#execution-limits-and-collection)
 
-### Without Garbage Collection (Default)
-
-By default, the runtime uses simple malloc-based allocation. Memory is allocated but never explicitly freed. This is suitable for short-running programs or scripts.
-
-```bash
-# Compile without GC
-clang myprogram.c src/runtime/types.c src/runtime/prims.c -Isrc -o myprogram
-```
-
-### With Boehm Garbage Collector
-
-For long-running programs or programs that allocate significant amounts of memory, enable Boehm GC:
-
-```bash
-# Install Boehm GC (Ubuntu/Debian)
-sudo apt-get install libgc-dev
-
-# Install Boehm GC (macOS with Homebrew)
-brew install bdw-gc
-
-# Install Boehm GC (Windows with MSYS2)
-pacman -S mingw-w64-x86_64-gc
-
-# Compile with GC support
-clang -DPSCM_USE_BOEHM_GC myprogram.c src/runtime/types.c src/runtime/prims.c -Isrc -lgc -o myprogram
-```
-
-When GC is enabled:
-- All Scheme allocations use `GC_MALLOC` (automatically zeroed)
-- `scm_init()` calls `GC_INIT()` to initialize the collector
-- `scm_shutdown()` runs a final `GC_gcollect()` to clean up
-- No manual memory management is needed
-
-The GC-enabled runtime is recommended for:
-- Programs with long execution times
-- Programs that create many temporary objects
-- Interactive or server applications
+The runtime also supports Boehm GC for allocations made outside a VM. To use it, install the Boehm development headers and library, compile the runtime with `PSCM_USE_BOEHM_GC` defined, and link the resulting executable with `libgc`.
 
 ## Thread Safety
 
@@ -606,15 +515,7 @@ Plague Scheme implements a substantial subset of R7RS-small:
 
 ## Compiler Options
 
-```
-Usage: pscm [options] <input.scm>
-Options:
-  -o <file>    Output file (default: stdout)
-  -L <dir>     Add library search path
-  -t           Tokenize only (debug)
-  -p           Parse only (debug)
-  -h           Show help
-```
+`pscm -h` lists the available switches. Host integrations commonly use `-o` for the C output path, `-L` for additional library directories, `--host` for a native entry point and `--repl` for an interactive prompt after initialization. `--list-imports` prints the imported names after expansion.
 
 ## Library System
 

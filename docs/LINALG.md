@@ -69,3 +69,11 @@ To supply your own host,
 use the same compiler flags and call `pscm_linalg_register` from your
 `pscm_compiled_main` initialization callback. Both paths use the same matrix type
 and numerical routines.
+
+## Graphical examples
+
+Linalg Lab uses `matrix-solve` for truss forces, a four-point image projection,
+a thin-plate spline map and a periodic spline racetrack. Clone the examples
+repository beside Plague Scheme to build the four scenes. The Rust counterpart
+uses the same numerical libraries and has a replay for comparing compiler builds
+or comparing Scheme with Rust. [Scheme models and controls](https://github.com/mandala-dev/plague-scheme-examples/tree/main/linalg-lab) · [Rust benchmark](https://github.com/mandala-dev/plague-scheme-examples/tree/main/linalg-lab-rust#measured-drag-performance)
