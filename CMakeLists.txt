@@ -56,11 +56,12 @@ if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
         if(PSCM_ENABLE_LINALG)
             set(linalg_check "${CMAKE_CURRENT_SOURCE_DIR}/tests/conformance/linalg.scm")
             add_plague_linalg_program(test_linalg_compiled "${linalg_check}")
-            add_test(NAME compiler_linalg COMMAND test_linalg_compiled)
-            add_test(NAME evaluator_linalg COMMAND pscm-eval "${linalg_check}")
+            # evaluator_* gates are mandatory in the base R7RS qualification.
+            add_test(NAME linalg_compiler COMMAND test_linalg_compiled)
+            add_test(NAME linalg_evaluator COMMAND pscm-eval "${linalg_check}")
             add_executable(test_linalg_host tests/embed/test_linalg.c)
             target_link_libraries(test_linalg_host PRIVATE plague_scheme_linalg)
-            add_test(NAME evaluator_linalg_host COMMAND test_linalg_host)
+            add_test(NAME linalg_evaluator_host COMMAND test_linalg_host)
         endif()
         add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/compiled-host.c"
             COMMAND pscm --host -o "${CMAKE_CURRENT_BINARY_DIR}/compiled-host.c"
