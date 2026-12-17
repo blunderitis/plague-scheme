@@ -7,7 +7,7 @@
 
 typedef struct {
     macro_env_t *env;
-    ast_node_t *nil, *lambda, *receive, *branch, *initialize, *uninitialized, *placeholder;
+    ast_node_t *nil, *lambda, *receive, *let, *begin, *branch, *initialize, *uninitialized, *placeholder;
     ast_node_t **globals;
     size_t global_count;
 } lowering_t;
@@ -45,13 +45,19 @@ static ast_node_t *procedure(lowering_t *c, ast_node_t *params, ast_node_t *body
 
 static ast_node_t *expression(lowering_t *c, ast_node_t *expr);
 
-// A tail call through call-with-values saves the remaining work as a Scheme
-// closure. Each invocation of a saved continuation reuses this receiver.
+// In (%receive value params body), params is (id) for a single value or ()
+// to discard any number of values. Simple reads only need a local snapshot.
 static ast_node_t **receive(lowering_t *c, ast_node_t **out, ast_node_t *value, ast_node_t *params) {
     ast_node_t *body = one(c, c->placeholder);
-    ast_node_t *receiver = cell(c, c->lambda, cell(c, params, body));
-    ast_node_t *producer = procedure(c, c->nil, value);
-    *out = cell(c, c->receive, cell(c, producer, one(c, receiver)));
+    if (ast_is_symbol(value) || value->type == AST_FIXNUM || value->type == AST_BOOLEAN ||
+        value->type == AST_CHAR || ast_is_nil(value)) {
+        if (ast_is_pair(params)) {
+            ast_node_t *binding = cell(c, ast_car(params), one(c, value));
+            *out = cell(c, c->let, cell(c, one(c, binding), body));
+        } else *out = cell(c, c->begin, cell(c, value, body));
+    } else {
+        *out = cell(c, c->receive, cell(c, value, cell(c, params, body)));
+    }
     return &body->value.pair.car;
 }
 
@@ -60,7 +66,7 @@ static ast_node_t *sequence(lowering_t *c, ast_node_t *forms) {
     for (; ast_is_pair(forms); forms = ast_cdr(forms)) {
         ast_node_t *value = expression(c, ast_car(forms));
         if (ast_is_nil(ast_cdr(forms))) *next = value;
-        else next = receive(c, next, value, temp(c));
+        else next = receive(c, next, value, c->nil);
     }
     return result;
 }
@@ -109,7 +115,7 @@ static ast_node_t *bindings(lowering_t *c, ast_node_t *op, ast_node_t *args) {
             *name_tail = cell(c, cell(c, id, one(c, c->uninitialized)), c->nil);
             name_tail = &(*name_tail)->value.pair.cdr;
             ast_node_t *set = cell(c, c->initialize, cell(c, id, one(c, target)));
-            if (sequential) next = receive(c, next, set, temp(c));
+            if (sequential) next = receive(c, next, set, c->nil);
             else {
                 *set_tail = cell(c, set, c->nil);
                 set_tail = &(*set_tail)->value.pair.cdr;
@@ -180,7 +186,8 @@ ast_node_t **lower_control(macro_env_t *env, ast_node_t **forms, size_t *count) 
     ast_node_t *source = forms[i];
     lowering_t c = {.env = env, .nil = macro_node(env, source),
                     .lambda = macro_keyword(env, source, "lambda"),
-                    .receive = macro_keyword(env, source, "\xffvalues-call"),
+                    .receive = macro_keyword(env, source, "\xff%receive"),
+                    .let = macro_keyword(env, source, "let"), .begin = macro_keyword(env, source, "begin"),
                     .branch = macro_keyword(env, source, "if"), .initialize = macro_keyword(env, source, "\xffinit!"),
                     .uninitialized = macro_keyword(env, source, "\xffuninitialized"),
                     .placeholder = macro_node(env, source)};
@@ -214,7 +221,7 @@ ast_node_t **lower_control(macro_env_t *env, ast_node_t **forms, size_t *count) 
         if (ast_is_pair(ast_cdr(body))) {
             next = temp(&c);
             ast_node_t *sequence;
-            ast_node_t **rest = receive(&c, &sequence, value, temp(&c));
+            ast_node_t **rest = receive(&c, &sequence, value, c.nil);
             *rest = one(&c, next);
             value = sequence;
         }

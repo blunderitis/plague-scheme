@@ -111,6 +111,8 @@ include source from memory. [Embedding guide](docs/EMBEDDING.md#library-system)
 
 ## Supported R7RS Features
 
+The optional dense linear algebra library provides double-precision matrix multiplication and linear solves in evaluated and compiled Scheme. [Build instructions and API](docs/LINALG.md)
+
 The compiler also provides a small R7RS-large hash-table extension for string-keyed maps and other comparator-defined keys. See the [hash-table example](docs/EMBEDDING.md#hash-tables).
 
 ### Core Forms

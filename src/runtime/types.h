@@ -59,6 +59,7 @@ typedef uint64_t scm_val;
 #define SCM_TYPE_PROMISE 19
 #define SCM_TYPE_ENVIRONMENT 20
 #define SCM_TYPE_WIDE_RATIO 21
+#define SCM_TYPE_MATRIX 22
 
 // Immediate values (odd numbers that aren't valid pointers)
 #define SCM_NIL          ((scm_val)0x1ULL)

@@ -23,3 +23,5 @@ Character properties, case conversion and folding use pinned Unicode 16.0.0 tabl
 `(features)` and `cond-expand` share the identifiers `r7rs`, `plague-scheme`, `ratios`, `exact-complex` and `full-unicode`. The table adds `ieee-float` on targets with binary64 precision and exponent range, and `windows` or `posix` according to the build target. The evaluator supports generative record definitions and memoized promises, including tail forcing with `delay-force`. Compiled record and promise syntax are tracked under milestone 7. [Standard feature identifiers](https://standards.scheme.org/corrected-r7rs/r7rs-Z-H-11.html)
 
 The evaluator qualification also covers the Appendix A export sets, restricted evaluation environments, ports and host process services. [Host services and clock defaults](EMBEDDING.md#evaluation-environments-and-host-services) and [qualification results](R7RS-ROADMAP.md#milestone-6-implementation).
+
+The optional `(plague linalg)` library stores dense matrix elements as C doubles. Matrix construction converts real Scheme numbers once, and element access returns inexact reals. [Linear algebra](LINALG.md)

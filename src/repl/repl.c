@@ -1,4 +1,7 @@
 #include "loop.h"
+#ifdef PSCM_ENABLE_LINALG
+#include "linalg/linalg.h"
+#endif
 #include <errno.h>
 #include <limits.h>
 #include <stdlib.h>
@@ -27,6 +30,10 @@ int main(int argc, char **argv) {
     file_resolver_t files = {0};
     pscm_vm *vm = pscm_cli_create(script_argv, &files, &error);
     if (!vm) return 1;
+#ifdef PSCM_ENABLE_LINALG
+    if (!pscm_linalg_register(vm, &error))
+        return pscm_cli_finish(vm, &files, PSCM_ERROR, &error);
+#endif
     if (has_budget) pscm_vm_set_budget(vm, (unsigned)steps);
     pscm_status status = pscm_cli_run(vm, argv[first], prompt, &error);
     return pscm_cli_finish(vm, &files, status, &error);

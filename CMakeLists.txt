@@ -30,6 +30,11 @@ if(NOT WIN32)
     target_link_libraries(plague_scheme_embed PUBLIC m)
 endif()
 
+option(PSCM_ENABLE_LINALG "Build the optional (plague linalg) CBLAS/LAPACKE binding" OFF)
+if(PSCM_ENABLE_LINALG)
+    add_subdirectory(src/linalg)
+endif()
+
 option(PSCM_BUILD_COMPILER "Also build the Scheme-to-C compiler when included as a subproject" OFF)
 if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR OR PSCM_BUILD_COMPILER)
     add_executable(pscm src/compiler/imports.c src/compiler/control.c src/compiler/main.c src/compiler/codegen.c
@@ -41,9 +46,22 @@ if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
     foreach(driver IN ITEMS pscm-eval pscm-repl)
         add_executable(${driver} src/repl/repl.c)
         target_link_libraries(${driver} PRIVATE plague_scheme_embed)
+        if(PSCM_ENABLE_LINALG)
+            target_compile_definitions(${driver} PRIVATE PSCM_ENABLE_LINALG)
+            target_link_libraries(${driver} PRIVATE plague_scheme_linalg)
+        endif()
     endforeach()
     include(CTest)
     if(BUILD_TESTING)
+        if(PSCM_ENABLE_LINALG)
+            set(linalg_check "${CMAKE_CURRENT_SOURCE_DIR}/tests/conformance/linalg.scm")
+            add_plague_linalg_program(test_linalg_compiled "${linalg_check}")
+            add_test(NAME compiler_linalg COMMAND test_linalg_compiled)
+            add_test(NAME evaluator_linalg COMMAND pscm-eval "${linalg_check}")
+            add_executable(test_linalg_host tests/embed/test_linalg.c)
+            target_link_libraries(test_linalg_host PRIVATE plague_scheme_linalg)
+            add_test(NAME evaluator_linalg_host COMMAND test_linalg_host)
+        endif()
         add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/compiled-host.c"
             COMMAND pscm --host -o "${CMAKE_CURRENT_BINARY_DIR}/compiled-host.c"
                     "${CMAKE_CURRENT_SOURCE_DIR}/tests/embed/compiled-host.scm"
@@ -155,9 +173,6 @@ if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
                     "${corpus}/optional-arguments.scm")
                 set_tests_properties(compiler_optional_arguments PROPERTIES
                     PASS_REGULAR_EXPRESSION "PASS optional arguments")
-                add_compiled_suite(compiler_semantics compiled_driver.py ${PSCM_TEST_CLANG}
-                    "${corpus}/compiled-semantics.scm")
-                set_tests_properties(compiler_semantics PROPERTIES PASS_REGULAR_EXPRESSION "PASS compiled semantics")
                 add_compiled_suite(compiler_cli run_compiler_cli.py ${PSCM_TEST_CLANG})
                 add_compiled_suite(compiler_libraries run_compiler_libraries.py ${PSCM_TEST_CLANG})
                 add_compiled_suite(compiler_generated run_generated.py ${PSCM_TEST_CLANG})
@@ -172,6 +187,9 @@ if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
                     set(collection_probe "--cc-arg=${corpus}/compiled-collection.c"
                         "--cc-arg=-Wl,--wrap=scm_runtime_collect,--wrap=pscm_vm_destroy")
                 endif()
+                add_compiled_suite(compiler_semantics compiled_driver.py ${PSCM_TEST_CLANG}
+                    ${regression_flags} "${corpus}/compiled-semantics.scm")
+                set_tests_properties(compiler_semantics PROPERTIES PASS_REGULAR_EXPRESSION "PASS compiled semantics")
                 add_compiled_suite(compiler_repl run_compiler_repl.py ${PSCM_TEST_CLANG} ${regression_flags})
                 add_compiled_suite(compiler_collection compiled_driver.py ${PSCM_TEST_CLANG}
                     ${regression_flags} ${collection_probe} --expect-line "PASS compiled collection"

@@ -18,6 +18,9 @@ const char *scm_builtin_name(scm_builtin_id id);
 scm_val scm_builtin_procedure(scm_builtin_id id);
 scm_val scm_builtin_invoke(scm_builtin_id id, size_t argc, const scm_val *argv);
 
+// Convert an exact or inexact real directly to the host double representation.
+double scm_real_to_double(scm_val value);
+
 // Arithmetic primitives
 scm_val scm_add(scm_val a, scm_val b);
 scm_val scm_sub(scm_val a, scm_val b);

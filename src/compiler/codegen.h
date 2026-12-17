@@ -28,6 +28,7 @@ typedef struct lambda_info {
     ast_node_t *params;      // Parameter list
     ast_node_t *body;        // Body expressions
     ast_node_t *clauses;     // case-lambda clauses, NULL for an ordinary lambda
+    int receiver;            // Compiler-generated return continuation
     char **free_vars;        // Names of free variables
     size_t num_free;
     struct lambda_info *next;
@@ -55,6 +56,7 @@ typedef struct {
     char error_message[512];
     const char *filename;    // Source filename for error messages
     env_t *env;              // Current environment
+    env_t *assigned;         // Lexical identities assigned anywhere in the program
     lambda_info_t *lambdas;  // Collected lambdas
     toplevel_def_t *globals; // Top-level definitions
     int in_lambda;           // Are we compiling a lambda body?

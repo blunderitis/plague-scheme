@@ -93,6 +93,24 @@
                  (lambda () (call/cc (lambda (k) (k 4 5 6))))
                  list)
                '(4 5 6)))
+
+;; Resume the last operand twice. The earlier operand keeps the value read
+;; before the capture, even though its binding has since been assigned.
+(define (operand-snapshot)
+  (let ((x 10) (resume #f) (seen '()))
+    (let ((pair (list x (call/cc (lambda (k) (set! resume k) 1)))))
+      (set! seen (cons pair seen))
+      (set! x (+ x 1))
+      (if (< x 13) (resume (- x 9)) (reverse seen)))))
+(check (equal? (operand-snapshot) '((10 1) (10 2) (10 3))))
+(define (capture-pair x)
+  (cons (lambda () x) (lambda (replacement) (set! x replacement))))
+(let ((callbacks (capture-pair '(old))))
+  ((cdr callbacks) '(new))
+  (check (equal? ((car callbacks)) '(new))))
+(check (= (begin (values 1 2) (values) 17) 17))
+(check (diagnosed (let ((x (values 1 2))) x)))
+(check (diagnosed (if (values) 1 2)))
 (check (diagnosed (with-exception-handler (lambda (e) 'returned) (lambda () (raise 'bad)))))
 
 (write-string "PASS compiled semantics")

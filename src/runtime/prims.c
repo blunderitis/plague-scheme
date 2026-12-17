@@ -130,6 +130,8 @@ static double to_double(scm_val v) {
     return 0.0;
 }
 
+double scm_real_to_double(scm_val value) { return to_double(value); }
+
 static void require_number(const char *proc, scm_val value) {
     if (!scm_is_number(value)) type_error(proc, "number", value);
 }
@@ -2716,6 +2718,8 @@ static void print_graph_value(print_graph_t *graph, scm_val v, scm_port_t *f, un
         port_printf(f, "#<record-type>");
     } else if (scm_is_ptr(v) && scm_ptr_type(v) == SCM_TYPE_PROMISE) {
         port_printf(f, "#<promise>");
+    } else if (scm_is_ptr(v) && scm_ptr_type(v) == SCM_TYPE_MATRIX) {
+        port_printf(f, "#<matrix>");
     } else if (scm_is_string(v)) {
         scm_string_t *s = (scm_string_t *)scm_to_ptr(v);
         if (graph->display)
