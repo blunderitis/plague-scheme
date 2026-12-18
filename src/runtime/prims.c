@@ -1468,6 +1468,7 @@ scm_val scm_newline(void) {
 
 static size_t index_value(scm_val v, const char *name) {
     if (!scm_is_fixnum(v) || scm_to_fixnum(v) < 0) type_error(name, "nonnegative exact integer", v);
+    if ((uint64_t)scm_to_fixnum(v) > SIZE_MAX) scm_runtime_error("%s: index out of range", name);
     return (size_t)scm_to_fixnum(v);
 }
 
@@ -1912,17 +1913,13 @@ scm_val scm_prim_make_vector(int argc, ...) {
     va_list args;
     va_start(args, argc);
     scm_val k = va_arg(args, scm_val);
-    if (!scm_is_fixnum(k)) type_error("make-vector", "integer", k);
-    int64_t len = scm_to_fixnum(k);
-    if (len < 0) {
-        scm_runtime_error("make-vector: negative length\n");
-    }
+    size_t len = index_value(k, "make-vector");
     scm_val fill = SCM_VOID;  // Default fill
     if (argc >= 2) {
         fill = va_arg(args, scm_val);
     }
     va_end(args);
-    return scm_make_vector((size_t)len, fill);
+    return scm_make_vector(len, fill);
 }
 
 // ============== Deep equality ==============

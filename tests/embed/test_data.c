@@ -32,6 +32,7 @@ int main(void) {
                              "(bytevector-copy! b -1 b)",
                              "(make-bytevector 2 #t)",
                              "(make-vector 2305843009213693952)",
+                             "(string-ref s 4294967296)",
                              "(floor/ 1 0)",
                              "(floor/ 2.5 2)",
                              "(exact-integer-sqrt -1)",

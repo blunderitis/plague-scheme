@@ -165,6 +165,9 @@ if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
                     set(generated_crt "--cc-arg=-fms-runtime-lib=dll$<$<CONFIG:Debug>:_dbg>"
                                       "--cc-arg=-Wl,/nodefaultlib:libcmt")
                 endif()
+                if(CMAKE_C_COMPILER_TARGET)
+                    list(APPEND generated_crt "--cc-arg=--target=${CMAKE_C_COMPILER_TARGET}")
+                endif()
                 function(add_compiled_suite name script cc)
                     add_test(NAME ${name} COMMAND ${Python3_EXECUTABLE} "${corpus}/${script}"
                         --compiler $<TARGET_FILE:pscm> --cc ${cc} ${generated_crt}
