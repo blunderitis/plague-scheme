@@ -28,7 +28,7 @@ jobs:
       - name: Build
         run: cmake --build build/editor --parallel 4
       - name: Test editor protocol, evaluator and compiler
-        run: ctest --test-dir build/editor --output-on-failure --no-tests=error -R "^(evaluator_editor|evaluator_cli|evaluator_library|evaluator_exit|compiler_generated|compiler_libraries)$"
+        run: ctest --test-dir build/editor --output-on-failure --no-tests=error -R "^(evaluator_editor|evaluator_cli|evaluator_data|evaluator_regressions|evaluator_library|evaluator_exit|compiler_generated|compiler_libraries)$"
       - name: Package and retest extracted programs
         run: python3 tools/package-editor.py build/editor ${{ matrix.platform }}
       - uses: actions/upload-artifact@v4

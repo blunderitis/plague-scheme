@@ -31,7 +31,12 @@
 #include "exact.inc"
 
 // Two fixnum products and their sum fit in a signed 128-bit intermediate.
+#if !defined(__SIZEOF_INT128__) && defined(__clang__) && __BITINT_MAXWIDTH__ >= 128
+// Clang supports bit-precise integers on 32-bit Windows targets.
+__extension__ typedef _BitInt(128) exact_wide;
+#else
 __extension__ typedef __int128 exact_wide;
+#endif
 
 // Use native 64-bit division when possible. The wide path also works with
 // Windows Clang installations that lack 128-bit division runtime helpers.
