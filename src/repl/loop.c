@@ -15,7 +15,12 @@ extern char **environ;
 #endif
 
 pscm_vm *pscm_cli_create(const char *const *argv, file_resolver_t *files, pscm_error *error) {
-    pscm_vm *vm = pscm_vm_create(stdout, error);
+    return pscm_cli_create_with_ports(argv, files, stdin, stdout, stderr, error);
+}
+
+pscm_vm *pscm_cli_create_with_ports(const char *const *argv, file_resolver_t *files, FILE *input,
+                                    FILE *output, FILE *diagnostics, pscm_error *error) {
+    pscm_vm *vm = pscm_vm_create_with_ports(input, output, diagnostics, error);
     if (!vm || !pscm_vm_set_process_context(vm, argv, (const char *const *)process_environment, error)) {
         fprintf(stderr, "%s\n", error->message);
         pscm_vm_destroy(vm);
@@ -41,6 +46,18 @@ int pscm_cli_finish(pscm_vm *vm, file_resolver_t *files, pscm_status status, con
     free(files->filename);
     pscm_vm_destroy(vm);
     return code;
+}
+
+void pscm_print_results(FILE *output, scm_val value) {
+    size_t count = scm_values_count(value);
+    for (size_t i = 0; i < count; i++) {
+        scm_val item;
+        scm_values_ref(value, i, &item);
+        if (item != SCM_VOID) {
+            pscm_write_value(output, item);
+            fputc('\n', output);
+        }
+    }
 }
 
 static pscm_status repl_loop(pscm_vm *vm, char *buffer, pscm_error *error) {
@@ -73,14 +90,8 @@ static pscm_status repl_loop(pscm_vm *vm, char *buffer, pscm_error *error) {
         }
         if (status == PSCM_EXIT || status == PSCM_EMERGENCY_EXIT) return status;
         if (status == PSCM_ERROR) fprintf(stderr, "%s\n", error->message);
-        else {
-            size_t count = scm_values_count(value);
-            for (size_t i = 0; i < count; i++) {
-                scm_val item;
-                scm_values_ref(value, i, &item);
-                if (item != SCM_VOID) { pscm_write_value(stdout, item); fputc('\n', stdout); }
-            }
-        }
+        else pscm_print_results(stdout, value);
+        fflush(stdout);
         pscm_vm_collect(vm);
         size = 0;
     }

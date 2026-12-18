@@ -22,6 +22,11 @@ int main(int argc, char **argv) {
         }
         first++;
     }
+    if (first < argc && !strcmp(argv[first], "--editor")) {
+        if (first + 1 != argc) return 1;
+        const char *args[] = {argv[0], NULL};
+        return pscm_editor(args, steps);
+    }
     int prompt = first == argc || !strcmp(argv[first], "--repl");
     if (prompt && first < argc) first++;
     const char *terminal_argv[] = {argv[0], NULL};

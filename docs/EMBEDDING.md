@@ -125,7 +125,7 @@ With the CMake build from the [project quick start](../README.md#build-and-run),
 `./build/native/pscm-eval --repl script.scm`. The REPL prints expression
 results and continues after errors. Batch mode prints only explicit output.
 Both REPLs reject input containing a NUL byte before evaluating that submission.
-The file runner and REPL accept up to 64 KiB per submission.
+The file runner and terminal REPL accept up to 64 KiB per submission. Named in-memory evaluator submissions accept up to 1 MiB. Imported files, included files and individual reads still have a 64 KiB limit.
 For a long computation, set the step budget before the filename, for example
 `./build/native/pscm-eval --steps 30000000 script.scm`.
 
@@ -605,3 +605,11 @@ A Scheme library can look up each installed procedure once and export it for
 compiled callers. For example, with `(scheme eval)` and `(scheme repl)`
 imported, `(define tick! (eval 'tick! (interaction-environment)))` binds the
 host's procedure. Subsequent `(tick! 2)` calls invoke that procedure directly.
+
+## Editor protocol
+
+Run `pscm-eval --steps 5000000 --editor` as a child process with binary pipes. It sends `PSCM1` followed by LF when ready. Each request is an ASCII header `E pathBytes sourceBytes` followed by LF, then the UTF-8 filename and UTF-8 source with no delimiters. Use decimal byte counts, a nonempty filename up to 32 KiB and source up to 1 MiB. Embedded NUL bytes and malformed frames end the session. Filenames determine how imports and includes resolve.
+
+Use `E` for interactive evaluation, or `P` to evaluate a program with file-runner import semantics. Each reply is `status outputBytes diagnosticBytes` followed by LF, the captured program output and the diagnostic. Output includes printed values for interactive evaluations. The program reads EOF from its standard input. Requests run one at a time. Wait for the complete reply before writing the next request.
+
+Statuses are `ok`, `incomplete`, `error` and `exit`. A nonempty diagnostic on exit indicates failure. Resubmit the accumulated input after an incomplete form. Errors preserve the VM. Close the pipe or end the child to reset the environment. The editor mode limits returned output to 1 MiB. Scheme code has the filesystem privileges of the launching user. Run only trusted programs.

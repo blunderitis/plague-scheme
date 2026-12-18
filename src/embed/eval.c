@@ -201,8 +201,10 @@ static int preflight(const char *source, pscm_error *error) {
         snprintf(error->message, sizeof(error->message), "missing Scheme source");
         return 0;
     }
-    if (pscm_source_too_long(source)) {
-        snprintf(error->message, sizeof(error->message), "Scheme source exceeds 64 KiB");
+    size_t size = 0;
+    while (size <= PSCM_EVAL_SOURCE_LIMIT && source[size]) ++size;
+    if (size > PSCM_EVAL_SOURCE_LIMIT) {
+        snprintf(error->message, sizeof(error->message), "Scheme source exceeds 1 MiB");
         return 0;
     }
     lexer_t lexer;

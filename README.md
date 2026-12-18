@@ -21,6 +21,10 @@ The included counter keeps its state in a closure. Running the file prints `3`. 
 
 At the prompt, `(count 4)` returns `7`. Run `./build/native/pscm-repl` for a fresh interactive VM. EOF exits the prompt.
 
+## Evaluate code from an editor
+
+The [RevPad editor](https://mandala-dev.github.io/revpad/) highlights Scheme scripts and libraries. Its upcoming console uses the optional Plague Scheme tools to evaluate a selection or an entire buffer, preserve definitions between requests and navigate to errors. The [editor protocol](docs/EMBEDDING.md#editor-protocol) is available to other editors too.
+
 ## Compile the same program
 
 `pscm` writes C source. Link it with the runtime archive from the same build. The resulting executable prints `3`.

@@ -44,7 +44,7 @@ endif()
 
 if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
     foreach(driver IN ITEMS pscm-eval pscm-repl)
-        add_executable(${driver} src/repl/repl.c)
+        add_executable(${driver} src/repl/repl.c src/repl/editor.c)
         target_link_libraries(${driver} PRIVATE plague_scheme_embed)
         if(PSCM_ENABLE_LINALG)
             target_compile_definitions(${driver} PRIVATE PSCM_ENABLE_LINALG)
@@ -126,6 +126,9 @@ if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/embed/runner.cmake)
         find_package(Python3 QUIET COMPONENTS Interpreter)
         if(Python3_Interpreter_FOUND)
+            add_test(NAME evaluator_editor COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/embed/editor.py $<TARGET_FILE:pscm-eval>)
+            set_tests_properties(evaluator_editor PROPERTIES TIMEOUT 20)
             add_test(NAME evaluator_chibi COMMAND ${Python3_EXECUTABLE}
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/conformance/run_chibi.py $<TARGET_FILE:pscm-eval>)
             function(add_conformance_gate name baseline)

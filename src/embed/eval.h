@@ -56,6 +56,9 @@ int pscm_vm_collect(pscm_vm *vm);
 // A nonzero poll result requests cancellation on the VM thread.
 void pscm_vm_set_budget(pscm_vm *vm, unsigned steps);
 void pscm_vm_set_interrupt(pscm_vm *vm, int (*poll)(void *), void *context);
+// Named in-memory submissions can include large editor buffers. Standalone
+// file, include and datum limits are independent.
+enum { PSCM_EVAL_SOURCE_LIMIT = 1024 * 1024 };
 // Submit the accumulated input buffer again when this returns PSCM_INCOMPLETE.
 pscm_status pscm_eval(pscm_vm *vm, const char *filename, const char *source,
                       scm_val *result, pscm_error *error);
