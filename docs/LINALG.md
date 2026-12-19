@@ -76,4 +76,4 @@ Linalg Lab uses `matrix-solve` for truss forces, a four-point image projection,
 a thin-plate spline map and a periodic spline racetrack. Clone the examples
 repository beside Plague Scheme to build the four scenes. The Rust counterpart
 uses the same numerical libraries and has a replay for comparing compiler builds
-or comparing Scheme with Rust. [Scheme models and controls](https://github.com/mandala-dev/plague-scheme-examples/tree/main/linalg-lab) · [Rust benchmark](https://github.com/mandala-dev/plague-scheme-examples/tree/main/linalg-lab-rust#measured-drag-performance)
+or comparing Scheme with Rust. [Scheme models and controls](https://github.com/blunderitis/plague-scheme-examples/tree/main/linalg-lab) · [Rust benchmark](https://github.com/blunderitis/plague-scheme-examples/tree/main/linalg-lab-rust#measured-drag-performance)

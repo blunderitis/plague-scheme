@@ -10,4 +10,4 @@ For a first session, build the tools, run the counter example and try calling it
 | Check exact number limits, floating-point behavior or Unicode support | [Data and numeric profile](DATA-NUMERIC-PROFILE.md) |
 | Try the experimental bytecode evaluator or reproduce its measurements | [Bytecode prototype](BYTECODE-PROTOTYPE.md) |
 | See which R7RS-small behaviors have been tested on each engine | [Windows qualification](R7RS-WINDOWS.md) · [Linux qualification](R7RS-LINUX.md) · [Roadmap and acceptance criteria](R7RS-ROADMAP.md) |
-| Build a graphical application or benchmark a compiler change | [Examples catalog](https://github.com/mandala-dev/plague-scheme-examples) · [Scheme and Rust drag replay](https://github.com/mandala-dev/plague-scheme-examples/tree/main/linalg-lab-rust#reproduce-the-comparison-on-linux) |
+| Build a graphical application or benchmark a compiler change | [Examples catalog](https://github.com/blunderitis/plague-scheme-examples) · [Scheme and Rust drag replay](https://github.com/blunderitis/plague-scheme-examples/tree/main/linalg-lab-rust#reproduce-the-comparison-on-linux) |

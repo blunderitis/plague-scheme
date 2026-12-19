@@ -55,9 +55,9 @@ A host controls when its VM collects. It can call `pscm_vm_collect` between eval
 
 ## Examples and benchmarks
 
-Clone `plague-scheme-examples` beside `plague-scheme` to build the applications against this checkout. SDL Breakout, Cavern and Arthur embed the evaluator for game logic. Macro Arcade exercises hygienic macros through four interactive demos. [Examples repository](https://github.com/mandala-dev/plague-scheme-examples) · [Macro Arcade](https://github.com/mandala-dev/plague-scheme-examples/tree/main/macro-arcade)
+Clone `plague-scheme-examples` beside `plague-scheme` to build the applications against this checkout. SDL Breakout, Cavern and Arthur embed the evaluator for game logic. Macro Arcade exercises hygienic macros through four interactive demos. [Examples repository](https://github.com/blunderitis/plague-scheme-examples) · [Macro Arcade](https://github.com/blunderitis/plague-scheme-examples/tree/main/macro-arcade)
 
-Linalg Lab uses the matrix library to model a truss, project a four-pin poster, deform a map and fit a racetrack. Its independent Rust counterpart runs the same drag replay and compares framebuffer captures. On the recorded Linux software-rendered run, the compiler's continuation and closure changes reduced the poster's median frame time from 86.30 ms to 26.63 ms. [Scheme demos](https://github.com/mandala-dev/plague-scheme-examples/tree/main/linalg-lab) · [Rust benchmark and reproduction steps](https://github.com/mandala-dev/plague-scheme-examples/tree/main/linalg-lab-rust#measured-drag-performance)
+Linalg Lab uses the matrix library to model a truss, project a four-pin poster, deform a map and fit a racetrack. Its independent Rust counterpart runs the same drag replay and compares framebuffer captures. On the recorded Linux software-rendered run, the compiler's continuation and closure changes reduced the poster's median frame time from 86.30 ms to 26.63 ms. [Scheme demos](https://github.com/blunderitis/plague-scheme-examples/tree/main/linalg-lab) · [Rust benchmark and reproduction steps](https://github.com/blunderitis/plague-scheme-examples/tree/main/linalg-lab-rust#measured-drag-performance)
 
 ## Testing
 
